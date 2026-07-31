@@ -36,6 +36,14 @@ export default function SubjectDetail() {
   const [requirement, setRequirement] = useState(75)
   const [loading, setLoading] = useState(true)
 
+  const handleBack = () => {
+    if (window.history.state && window.history.state.idx > 0) {
+      navigate(-1)
+    } else {
+      navigate('/subjects')
+    }
+  }
+
   const load = useCallback(async () => {
     const [allStats, semester] = await Promise.all([
       window.api.attendance.getSubjectStats(),
@@ -54,7 +62,7 @@ export default function SubjectDetail() {
   if (!stats) {
     return (
       <div className="p-6 max-w-2xl mx-auto">
-        <button onClick={() => navigate('/subjects')} className="text-sm text-[#2563eb] hover:underline mb-4">← Back</button>
+        <button onClick={handleBack} className="text-sm text-[#2563eb] hover:underline mb-4">← Back</button>
         <p className="text-sm text-[#9b9b9b]">Subject not found.</p>
       </div>
     )
@@ -71,10 +79,10 @@ export default function SubjectDetail() {
   return (
     <div className="p-6 max-w-2xl mx-auto">
       <button
-        onClick={() => navigate('/subjects')}
+        onClick={handleBack}
         className="text-sm text-[#9b9b9b] hover:text-[#1a1a1a] dark:hover:text-[#e5e5e5] mb-5 flex items-center gap-1"
       >
-        ← Subjects
+        ← Back
       </button>
 
       {/* Header */}
