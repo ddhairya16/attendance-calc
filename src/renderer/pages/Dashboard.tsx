@@ -76,16 +76,17 @@ export default function Dashboard() {
     const currentWeek = Math.ceil(elapsed / workingDays.length)
 
     // Estimate lectures from attendance data
-    const completedLectures = overall?.attended ?? 0 + (overall?.missed ?? 0)
+    const completedLectures = (overall?.attended ?? 0) + (overall?.missed ?? 0)
     const totalLectures = overall?.totalLectures ?? 0
 
     const req = (semester.requirement ?? 75) / 100
     const present = overall?.attended ?? 0
-    const remaining = Math.max(0, totalLectures - (completedLectures))
 
-    // Must attend x of remaining: (present + x) / (totalLectures + remaining) >= req
-    // Simplification: how many of the total expected future lectures must be attended
-    const mustAttend = Math.max(0, Math.ceil(req * (totalLectures) - present))
+    // How many lectures we need to attend from here to reach requirement
+    // (present + x) / (totalLectures + x) = req  → simplify for x
+    const mustAttend = totalLectures > 0
+      ? Math.max(0, Math.ceil(req * totalLectures - present))
+      : 0
     const canMiss = Math.max(0, overall?.safeBunks ?? 0)
 
     const progressPct = totalWorkingDays > 0 ? Math.min(100, (elapsed / totalWorkingDays) * 100) : 0

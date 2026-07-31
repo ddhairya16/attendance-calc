@@ -4,6 +4,7 @@
   "description": "Attendance Tracker - Know if you can skip your next lecture",
   "main": "dist/main/index.js",
   "scripts": {
+    "postinstall": "electron-builder install-app-deps",
     "dev": "concurrently \"npm run dev:vite\" \"npm run dev:electron\"",
     "dev:vite": "vite",
     "dev:electron": "wait-on http://localhost:5173 && electron .",
@@ -53,12 +54,9 @@
       "target": [
         {
           "target": "nsis",
-          "arch": [
-            "x64"
-          ]
+          "arch": ["x64"]
         }
-      ],
-      "icon": "assets/icon.ico"
+      ]
     },
     "nsis": {
       "oneClick": false,
@@ -66,15 +64,9 @@
       "createDesktopShortcut": true
     },
     "files": [
-      "dist/**/*",
-      "assets/**/*",
-      "node_modules/better-sqlite3/**/*"
-    ],
-    "extraResources": [
-      {
-        "from": "assets",
-        "to": "assets"
-      }
+      "dist/main/**/*",
+      "dist/renderer/**/*",
+      "package.json"
     ],
     "directories": {
       "buildResources": "assets",
