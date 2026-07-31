@@ -5,19 +5,28 @@ import type { AttendanceRecord, AttendanceStatus, SubjectStats } from '../../sha
 export function registerAttendanceHandlers(): void {
   const db = () => getDb()
 
-  // Get all attendance records (optionally filtered by date)
-  ipcMain.handle('attendance:getByDate', (_e, date: string) => {
+  // Get all attendance records for a date, including scheduled slots that have no record yet
+  ipcMain.handle('attendance:getByDate', (_e, dateStr: string) => {
+    const d = new Date(dateStr)
+    const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+    const dayOfWeek = days[d.getDay()]
+
+    const semester = db().prepare(`SELECT id FROM semesters WHERE is_active = 1`).get() as { id: number } | undefined
+    if (!semester) return []
+
     return db()
       .prepare(
-        `SELECT a.*, ts.type as slot_type, ts.day as slot_day,
-                ts.start_time, ts.end_time, s.name as subject_name
-         FROM attendance a
-         JOIN timetable_slots ts ON ts.id = a.slot_id
+        `SELECT 
+            ts.id as slot_id, ts.type as slot_type, ts.day as slot_day,
+            ts.start_time, ts.end_time, s.name as subject_name,
+            a.id, a.date, a.status, a.auto_marked
+         FROM timetable_slots ts
          JOIN subjects s ON s.id = ts.subject_id
-         WHERE a.date = ?
+         LEFT JOIN attendance a ON a.slot_id = ts.id AND a.date = ?
+         WHERE s.semester_id = ? AND ts.day = ?
          ORDER BY ts.start_time`
       )
-      .all(date) as AttendanceRecord[]
+      .all(dateStr, semester.id, dayOfWeek) as any[]
   })
 
   // Get attendance for a date range

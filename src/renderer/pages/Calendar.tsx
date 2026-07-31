@@ -72,10 +72,10 @@ export default function CalendarPage() {
     setLoadingDay(false)
   }
 
-  const toggleStatus = async (rec: AttendanceRecord) => {
+  const updateRecord = async (slotId: number, status: AttendanceStatus) => {
     if (!selectedDate) return
-    const next: AttendanceStatus = rec.status === 'present' ? 'absent' : 'present'
-    await window.api.attendance.updateStatus(rec.slot_id, selectedDate, next)
+    await window.api.attendance.updateStatus(slotId, selectedDate, status)
+    
     // Reload both day and month summary
     const [recs, data] = await Promise.all([
       window.api.attendance.getByDate(selectedDate),
@@ -212,29 +212,52 @@ export default function CalendarPage() {
               ) : (
                 <div className="space-y-2">
                   {dayRecords.map((rec) => {
-                    const canToggle = rec.status === 'present' || rec.status === 'absent'
+                    const isAuto = rec.auto_marked === 1
+                    const hasRecord = !!rec.id
+                    const currentStatus = rec.status
+
                     return (
                       <div
-                        key={rec.id}
-                        className="flex items-center gap-3 border border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg px-3 py-2.5"
+                        key={rec.slot_id}
+                        className="flex flex-col gap-2 border border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg px-3 py-2.5"
                       >
-                        <div className="flex-1 min-w-0">
-                          <div className="text-sm font-medium text-[#1a1a1a] dark:text-[#e5e5e5] truncate">
-                            {rec.subject_name}
+                        <div className="flex justify-between items-start">
+                          <div className="flex-1 min-w-0">
+                            <div className="text-sm font-medium text-[#1a1a1a] dark:text-[#e5e5e5] truncate">
+                              {rec.subject_name}
+                            </div>
+                            <div className="text-xs text-[#9b9b9b]">
+                              {rec.slot_type} · {rec.start_time ? fmt12(rec.start_time) : ''}
+                            </div>
                           </div>
-                          <div className="text-xs text-[#9b9b9b]">
-                            {rec.slot_type} · {rec.start_time ? fmt12(rec.start_time) : ''}
-                          </div>
+                          {hasRecord && (
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded-sm font-semibold uppercase tracking-wider ${isAuto ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400' : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400'}`}>
+                              {isAuto ? 'AUTO' : 'MANUAL'}
+                            </span>
+                          )}
                         </div>
-                        <button
-                          onClick={() => canToggle && toggleStatus(rec)}
-                          disabled={!canToggle}
-                          className={`text-xs px-2 py-0.5 rounded-full font-medium transition-colors ` +
-                            `${STATUS_COLORS[rec.status]} ` +
-                            (canToggle ? 'cursor-pointer hover:opacity-80' : 'cursor-default')}
-                        >
-                          {rec.status.charAt(0).toUpperCase() + rec.status.slice(1)}
-                        </button>
+
+                        {/* Segmented Control */}
+                        <div className="flex rounded-md overflow-hidden border border-[#e9e9e7] dark:border-[#333] mt-1">
+                          {(['present', 'absent', 'cancelled'] as AttendanceStatus[]).map(status => {
+                            const isSelected = currentStatus === status
+                            return (
+                              <button
+                                key={status}
+                                onClick={() => updateRecord(rec.slot_id, status)}
+                                className={`flex-1 text-xs py-1.5 font-medium transition-colors border-r last:border-r-0 border-[#e9e9e7] dark:border-[#333] ${
+                                  isSelected
+                                    ? status === 'present' ? 'bg-[#dcfce7] text-[#16a34a] dark:bg-[#16a34a]/20' 
+                                      : status === 'absent' ? 'bg-[#fee2e2] text-[#dc2626] dark:bg-[#dc2626]/20'
+                                      : 'bg-[#f7f7f5] text-[#1a1a1a] dark:bg-[#333] dark:text-[#e5e5e5]'
+                                    : 'bg-white dark:bg-[#1a1a1a] text-[#6b6b6b] hover:bg-[#f7f7f5] dark:hover:bg-[#252525]'
+                                }`}
+                              >
+                                {status.charAt(0).toUpperCase() + status.slice(1)}
+                              </button>
+                            )
+                          })}
+                        </div>
                       </div>
                     )
                   })}
