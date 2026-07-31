@@ -1,0 +1,253 @@
+import React, { useEffect, useState, useCallback } from 'react'
+import type { AttendanceRecord, AttendanceStatus } from '../../shared/types'
+
+const STATUS_COLORS: Record<AttendanceStatus, string> = {
+  present: 'bg-[#dcfce7] text-[#16a34a]',
+  absent: 'bg-[#fee2e2] text-[#dc2626]',
+  cancelled: 'bg-[#f7f7f5] text-[#9b9b9b]',
+  holiday: 'bg-[#f7f7f5] text-[#9b9b9b]',
+}
+
+const DAY_COLOR: Record<string, string> = {
+  green: 'bg-[#16a34a]',
+  yellow: 'bg-[#ca8a04]',
+  red: 'bg-[#dc2626]',
+  none: 'bg-[#e9e9e7] dark:bg-[#333]',
+}
+
+function fmt12(hhmm: string) {
+  const [h, m] = hhmm.split(':').map(Number)
+  return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`
+}
+
+function getDaysInMonth(year: number, month: number) {
+  return new Date(year, month, 0).getDate()
+}
+
+function getFirstDayOfMonth(year: number, month: number) {
+  // Returns 0=Sun ... 6=Sat
+  return new Date(year, month - 1, 1).getDay()
+}
+
+type DaySummary = {
+  date: string
+  total: number
+  present: number
+  absent: number
+  cancelled: number
+}
+
+function dayColor(s: DaySummary | undefined): string {
+  if (!s || s.total === 0) return 'none'
+  const pct = s.present / (s.total - s.cancelled)
+  if (pct >= 1) return 'green'
+  if (pct >= 0.5) return 'yellow'
+  return 'red'
+}
+
+export default function CalendarPage() {
+  const now = new Date()
+  const [year, setYear] = useState(now.getFullYear())
+  const [month, setMonth] = useState(now.getMonth() + 1)
+  const [summaries, setSummaries] = useState<DaySummary[]>([])
+  const [selectedDate, setSelectedDate] = useState<string | null>(null)
+  const [dayRecords, setDayRecords] = useState<AttendanceRecord[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadingDay, setLoadingDay] = useState(false)
+
+  const loadMonth = useCallback(async () => {
+    setLoading(true)
+    const data = await window.api.attendance.getCalendarMonth(year, month)
+    setSummaries(data)
+    setLoading(false)
+  }, [year, month])
+
+  useEffect(() => { loadMonth() }, [loadMonth])
+
+  const selectDay = async (dateStr: string) => {
+    setSelectedDate(dateStr)
+    setLoadingDay(true)
+    const recs = await window.api.attendance.getByDate(dateStr)
+    setDayRecords(recs)
+    setLoadingDay(false)
+  }
+
+  const toggleStatus = async (rec: AttendanceRecord) => {
+    if (!selectedDate) return
+    const next: AttendanceStatus = rec.status === 'present' ? 'absent' : 'present'
+    await window.api.attendance.updateStatus(rec.slot_id, selectedDate, next)
+    // Reload both day and month summary
+    const [recs, data] = await Promise.all([
+      window.api.attendance.getByDate(selectedDate),
+      window.api.attendance.getCalendarMonth(year, month),
+    ])
+    setDayRecords(recs)
+    setSummaries(data)
+  }
+
+  const prevMonth = () => {
+    if (month === 1) { setYear(y => y - 1); setMonth(12) }
+    else setMonth(m => m - 1)
+    setSelectedDate(null)
+  }
+  const nextMonth = () => {
+    if (month === 12) { setYear(y => y + 1); setMonth(1) }
+    else setMonth(m => m + 1)
+    setSelectedDate(null)
+  }
+
+  const monthName = new Date(year, month - 1, 1).toLocaleString('default', { month: 'long' })
+  const daysInMonth = getDaysInMonth(year, month)
+  const firstDay = getFirstDayOfMonth(year, month) // 0=Sun
+
+  const summaryMap = Object.fromEntries(summaries.map((s) => [s.date, s]))
+
+  const todayStr = now.toISOString().slice(0, 10)
+
+  return (
+    <div className="p-6 max-w-3xl mx-auto">
+      <h1 className="text-xl font-semibold text-[#1a1a1a] dark:text-[#e5e5e5] mb-6">Calendar</h1>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {/* Calendar grid */}
+        <div>
+          {/* Month nav */}
+          <div className="flex items-center justify-between mb-4">
+            <button
+              onClick={prevMonth}
+              className="p-1 text-[#6b6b6b] hover:text-[#1a1a1a] dark:hover:text-[#e5e5e5]"
+            >
+              ‹
+            </button>
+            <span className="font-medium text-sm text-[#1a1a1a] dark:text-[#e5e5e5]">
+              {monthName} {year}
+            </span>
+            <button
+              onClick={nextMonth}
+              className="p-1 text-[#6b6b6b] hover:text-[#1a1a1a] dark:hover:text-[#e5e5e5]"
+            >
+              ›
+            </button>
+          </div>
+
+          {/* Day headers */}
+          <div className="grid grid-cols-7 mb-1">
+            {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((d) => (
+              <div key={d} className="text-center text-xs text-[#9b9b9b] py-1">{d}</div>
+            ))}
+          </div>
+
+          {/* Day cells */}
+          {loading ? (
+            <div className="text-center text-sm text-[#9b9b9b] py-8">Loading…</div>
+          ) : (
+            <div className="grid grid-cols-7 gap-0.5">
+              {/* Empty cells for offset */}
+              {Array.from({ length: firstDay }).map((_, i) => (
+                <div key={`empty-${i}`} />
+              ))}
+              {Array.from({ length: daysInMonth }).map((_, i) => {
+                const day = i + 1
+                const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+                const summary = summaryMap[dateStr]
+                const color = dayColor(summary)
+                const isToday = dateStr === todayStr
+                const isSelected = dateStr === selectedDate
+
+                return (
+                  <button
+                    key={day}
+                    onClick={() => selectDay(dateStr)}
+                    className={`
+                      relative h-9 w-full flex flex-col items-center justify-center rounded text-sm
+                      transition-colors
+                      ${isSelected ? 'ring-2 ring-[#2563eb]' : ''}
+                      ${isToday ? 'font-semibold' : ''}
+                      ${summary && summary.total > 0 ? 'hover:opacity-80' : 'hover:bg-[#f7f7f5] dark:hover:bg-[#252525]'}
+                    `}
+                  >
+                    <span className="text-xs text-[#1a1a1a] dark:text-[#e5e5e5] z-10">{day}</span>
+                    {summary && summary.total > 0 && (
+                      <span
+                        className={`absolute bottom-1 w-1.5 h-1.5 rounded-full ${DAY_COLOR[color]}`}
+                      />
+                    )}
+                    {isToday && (
+                      <span className="absolute top-1 right-1 w-1 h-1 rounded-full bg-[#2563eb]" />
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          {/* Legend */}
+          <div className="flex gap-4 mt-4 text-xs text-[#9b9b9b]">
+            {[
+              { color: 'bg-[#16a34a]', label: 'Full' },
+              { color: 'bg-[#ca8a04]', label: 'Partial' },
+              { color: 'bg-[#dc2626]', label: 'Mostly absent' },
+            ].map(({ color, label }) => (
+              <div key={label} className="flex items-center gap-1.5">
+                <span className={`w-2 h-2 rounded-full ${color}`} />
+                {label}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Day detail */}
+        <div>
+          {selectedDate ? (
+            <div>
+              <h2 className="text-sm font-medium text-[#1a1a1a] dark:text-[#e5e5e5] mb-3">
+                {new Date(selectedDate + 'T00:00:00').toLocaleDateString('en-IN', {
+                  weekday: 'long', month: 'long', day: 'numeric',
+                })}
+              </h2>
+              {loadingDay ? (
+                <p className="text-sm text-[#9b9b9b]">Loading…</p>
+              ) : dayRecords.length === 0 ? (
+                <p className="text-sm text-[#9b9b9b]">No classes on this day.</p>
+              ) : (
+                <div className="space-y-2">
+                  {dayRecords.map((rec) => {
+                    const canToggle = rec.status === 'present' || rec.status === 'absent'
+                    return (
+                      <div
+                        key={rec.id}
+                        className="flex items-center gap-3 border border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg px-3 py-2.5"
+                      >
+                        <div className="flex-1 min-w-0">
+                          <div className="text-sm font-medium text-[#1a1a1a] dark:text-[#e5e5e5] truncate">
+                            {rec.subject_name}
+                          </div>
+                          <div className="text-xs text-[#9b9b9b]">
+                            {rec.slot_type} · {rec.start_time ? fmt12(rec.start_time) : ''}
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => canToggle && toggleStatus(rec)}
+                          disabled={!canToggle}
+                          className={`text-xs px-2 py-0.5 rounded-full font-medium transition-colors ` +
+                            `${STATUS_COLORS[rec.status]} ` +
+                            (canToggle ? 'cursor-pointer hover:opacity-80' : 'cursor-default')}
+                        >
+                          {rec.status.charAt(0).toUpperCase() + rec.status.slice(1)}
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex items-center justify-center h-32 text-sm text-[#9b9b9b]">
+              Click a day to view details
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
