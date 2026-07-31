@@ -2,7 +2,7 @@
   "name": "attendance-tracker",
   "version": "1.0.0",
   "description": "Attendance Tracker - Know if you can skip your next lecture",
-  "main": "dist/main/index.js",
+  "main": "dist/main/main/index.js",
   "scripts": {
     "postinstall": "electron-builder install-app-deps",
     "dev": "concurrently \"npm run dev:vite\" \"npm run dev:electron\"",

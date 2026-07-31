@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu } from 'electron'
 import path from 'path'
 import { initDb } from './db/database'
 import { runMigrations } from './db/migrations'
@@ -77,7 +77,11 @@ app.whenReady().then(() => {
   registerHolidayHandlers()
   registerMiscHandlers()
 
-  // 6. Create the window
+  // 6. Disable default application menu to prevent random input freezes on Windows
+  // (when autoHideMenuBar is true, pressing Alt traps keyboard focus in the hidden menu)
+  Menu.setApplicationMenu(null)
+
+  // 7. Create the window
   createWindow()
 
   // Handle app:getAutoMarkedCount from renderer
