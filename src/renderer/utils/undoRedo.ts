@@ -5,7 +5,7 @@ export type UndoAction = {
   slotId: number
   date: string
   oldStatus: 'present' | 'absent' | 'cancelled' | 'holiday' | null // null means it was empty before
-  newStatus: 'present' | 'absent' | 'cancelled' | 'holiday'
+  newStatus: 'present' | 'absent' | 'cancelled' | 'holiday' | null // null means delete record
 }
 
 const MAX_HISTORY = 50

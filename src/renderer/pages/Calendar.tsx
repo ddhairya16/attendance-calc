@@ -89,7 +89,7 @@ export default function CalendarPage() {
     setLoadingDay(false)
   }
 
-  const updateRecord = async (slotId: number, status: AttendanceStatus, oldStatus: AttendanceStatus | null) => {
+  const updateRecord = async (slotId: number, status: AttendanceStatus | null, oldStatus: AttendanceStatus | null) => {
     if (!selectedDate) return
     await performAction({
       type: 'updateStatus',
@@ -267,24 +267,24 @@ export default function CalendarPage() {
 
                         {/* Segmented Control */}
                         <div className="flex rounded-md overflow-hidden border border-[#e9e9e7] dark:border-[#333] mt-1">
-                          {(['present', 'absent', 'cancelled'] as AttendanceStatus[]).map(status => {
-                            const isSelected = currentStatus === status
-                            return (
-                              <button
-                                key={status}
-                                onClick={() => updateRecord(rec.slot_id, status, hasRecord ? currentStatus : null)}
-                                className={`flex-1 text-xs py-1.5 font-medium transition-colors border-r last:border-r-0 border-[#e9e9e7] dark:border-[#333] ${
-                                  isSelected
-                                    ? status === 'present' ? 'bg-[#dcfce7] text-[#16a34a] dark:bg-[#16a34a]/20' 
-                                      : status === 'absent' ? 'bg-[#fee2e2] text-[#dc2626] dark:bg-[#dc2626]/20'
-                                      : 'bg-[#f7f7f5] text-[#1a1a1a] dark:bg-[#333] dark:text-[#e5e5e5]'
-                                    : 'bg-white dark:bg-[#1a1a1a] text-[#6b6b6b] hover:bg-[#f7f7f5] dark:hover:bg-[#252525]'
-                                }`}
-                              >
-                                {status.charAt(0).toUpperCase() + status.slice(1)}
-                              </button>
-                            )
-                          })}
+                            {(['present', 'absent', 'cancelled'] as AttendanceStatus[]).map(status => {
+                              const isSelected = currentStatus === status && hasRecord
+                              return (
+                                <button
+                                  key={status}
+                                  onClick={() => updateRecord(rec.slot_id, isSelected ? null : status, hasRecord ? currentStatus : null)}
+                                  className={`flex-1 text-xs py-1.5 font-medium transition-colors border-r last:border-r-0 border-[#e9e9e7] dark:border-[#333] ${
+                                    isSelected
+                                      ? status === 'present' ? 'bg-[#dcfce7] text-[#16a34a] dark:bg-[#16a34a]/20' 
+                                        : status === 'absent' ? 'bg-[#fee2e2] text-[#dc2626] dark:bg-[#dc2626]/20'
+                                        : 'bg-[#f7f7f5] text-[#1a1a1a] dark:bg-[#333] dark:text-[#e5e5e5]'
+                                      : 'bg-white dark:bg-[#1a1a1a] text-[#6b6b6b] hover:bg-[#f7f7f5] dark:hover:bg-[#252525]'
+                                  }`}
+                                >
+                                  {status.charAt(0).toUpperCase() + status.slice(1)}
+                                </button>
+                              )
+                            })}
                         </div>
                       </div>
                     )
