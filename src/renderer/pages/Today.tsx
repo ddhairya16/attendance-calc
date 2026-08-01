@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import type { AttendanceRecord, AttendanceStatus } from '../../shared/types'
+import { performAction } from '../utils/undoRedo'
 
 function toDateStr(d: Date) {
   return d.toISOString().slice(0, 10)
@@ -52,10 +53,21 @@ export default function Today() {
 
   useEffect(() => { load() }, [load])
 
+  useEffect(() => {
+    const onRefresh = () => load()
+    window.addEventListener('attendance-changed', onRefresh)
+    return () => window.removeEventListener('attendance-changed', onRefresh)
+  }, [load])
+
   const toggleStatus = async (rec: AttendanceRecord) => {
     const next: AttendanceStatus = rec.status === 'present' ? 'absent' : 'present'
-    await window.api.attendance.updateStatus(rec.slot_id, today, next)
-    load()
+    await performAction({
+      type: 'updateStatus',
+      slotId: rec.slot_id,
+      date: today,
+      oldStatus: rec.status,
+      newStatus: next
+    })
   }
 
   const markAllAbsent = async () => {
@@ -185,10 +197,10 @@ function LectureRow({
       </div>
 
       {/* Auto badge */}
-      {rec.auto_marked ? (
-        <span className="badge-auto text-xs">AUTO</span>
+      {rec.auto_marked === 1 ? (
+        <span className="text-[10px] px-1.5 py-0.5 rounded-sm font-semibold uppercase tracking-wider bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">AUTO</span>
       ) : (
-        <span className="badge-manual text-xs">MANUAL</span>
+        <span className="text-[10px] px-1.5 py-0.5 rounded-sm font-semibold uppercase tracking-wider bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400">MANUAL</span>
       )}
 
       {/* Status toggle */}

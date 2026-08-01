@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import type { AttendanceRecord, AttendanceStatus } from '../../shared/types'
+import { performAction } from '../utils/undoRedo'
 
 const STATUS_COLORS: Record<AttendanceStatus, string> = {
   present: 'bg-[#dcfce7] text-[#16a34a]',
@@ -42,10 +43,21 @@ export default function HistoryPage() {
 
   useEffect(() => { load(0) }, [load])
 
+  useEffect(() => {
+    const onRefresh = () => load(0)
+    window.addEventListener('attendance-changed', onRefresh)
+    return () => window.removeEventListener('attendance-changed', onRefresh)
+  }, [load])
+
   const toggleStatus = async (rec: AttendanceRecord) => {
     const next: AttendanceStatus = rec.status === 'present' ? 'absent' : 'present'
-    await window.api.attendance.updateStatus(rec.slot_id, rec.date, next)
-    load(0)
+    await performAction({
+      type: 'updateStatus',
+      slotId: rec.slot_id,
+      date: rec.date,
+      oldStatus: rec.status,
+      newStatus: next
+    })
   }
 
   const loadMore = () => {
@@ -71,9 +83,9 @@ export default function HistoryPage() {
           {/* Table */}
           <div className="border border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg overflow-hidden">
             {/* Header */}
-            <div className="grid grid-cols-[1fr_1.5fr_1fr_1fr_auto] gap-3 px-4 py-2.5
+            <div className="grid grid-cols-[1fr_1.5fr_1fr_1fr_100px_auto] gap-3 px-4 py-2.5
                             bg-[#f7f7f5] dark:bg-[#252525] border-b border-[#e9e9e7] dark:border-[#2a2a2a]">
-              {['Date', 'Subject', 'Type', 'Status', ''].map((h) => (
+              {['Date', 'Subject', 'Type', 'Status', 'Source', ''].map((h) => (
                 <div key={h} className="text-xs font-medium text-[#9b9b9b] uppercase tracking-wide">
                   {h}
                 </div>
@@ -86,7 +98,7 @@ export default function HistoryPage() {
               return (
                 <div
                   key={rec.id}
-                  className="grid grid-cols-[1fr_1.5fr_1fr_1fr_auto] gap-3 px-4 py-3
+                  className="grid grid-cols-[1fr_1.5fr_1fr_1fr_100px_auto] gap-3 px-4 py-3
                              border-b border-[#f0f0ee] dark:border-[#2a2a2a] last:border-0
                              hover:bg-[#f9f9f9] dark:hover:bg-[#252525] transition-colors"
                 >
@@ -102,12 +114,18 @@ export default function HistoryPage() {
                       {rec.status.charAt(0).toUpperCase() + rec.status.slice(1)}
                     </span>
                   </div>
-                  <div className="self-center flex items-center gap-2">
-                    {rec.auto_marked ? (
-                      <span className="badge-auto">AUTO</span>
+                  <div className="self-center">
+                    {rec.auto_marked === 1 ? (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-sm font-semibold uppercase tracking-wider bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
+                        AUTO
+                      </span>
                     ) : (
-                      <span className="badge-manual">MAN</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-sm font-semibold uppercase tracking-wider bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400">
+                        MANUAL
+                      </span>
                     )}
+                  </div>
+                  <div className="self-center flex items-center gap-2">
                     {canToggle && (
                       <button
                         onClick={() => toggleStatus(rec)}

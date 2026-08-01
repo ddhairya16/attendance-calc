@@ -41,6 +41,8 @@ contextBridge.exposeInMainWorld('api', {
       ipcRenderer.invoke('attendance:getByRange', start, end),
     updateStatus: (slotId: number, date: string, status: string) =>
       ipcRenderer.invoke('attendance:updateStatus', slotId, date, status),
+    deleteRecord: (slotId: number, date: string) =>
+      ipcRenderer.invoke('attendance:deleteRecord', slotId, date),
     markDay: (date: string, status: string) =>
       ipcRenderer.invoke('attendance:markDay', date, status),
     getSubjectStats: () => ipcRenderer.invoke('attendance:getSubjectStats'),

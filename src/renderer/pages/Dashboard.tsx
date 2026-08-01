@@ -57,7 +57,15 @@ export default function Dashboard() {
     setLoading(false)
   }, [])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => {
+    load()
+  }, [load])
+
+  useEffect(() => {
+    const onRefresh = () => load()
+    window.addEventListener('attendance-changed', onRefresh)
+    return () => window.removeEventListener('attendance-changed', onRefresh)
+  }, [load])
 
   // --- Semester progress calculation ---
   const semesterProgress = (() => {

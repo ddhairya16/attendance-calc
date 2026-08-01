@@ -41,6 +41,7 @@ interface WindowApi {
     getByDate(date: string): Promise<AttendanceRecord[]>
     getByRange(start: string, end: string): Promise<AttendanceRecord[]>
     updateStatus(slotId: number, date: string, status: AttendanceStatus): Promise<{ ok: boolean }>
+    deleteRecord(slotId: number, date: string): Promise<{ ok: boolean }>
     markDay(date: string, status: AttendanceStatus): Promise<{ ok: boolean; count: number }>
     getSubjectStats(): Promise<SubjectStats[]>
     getOverallStats(): Promise<import('../shared/types').OverallStats | null>

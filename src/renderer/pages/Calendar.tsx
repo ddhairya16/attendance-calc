@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react'
-import type { AttendanceRecord, AttendanceStatus } from '../../shared/types'
+import type { AttendanceRecord, AttendanceStatus, Holiday } from '../../shared/types'
+import { performAction } from '../utils/undoRedo'
 
 const STATUS_COLORS: Record<AttendanceStatus, string> = {
   present: 'bg-[#dcfce7] text-[#16a34a]',
@@ -54,15 +55,31 @@ export default function CalendarPage() {
   const [dayRecords, setDayRecords] = useState<AttendanceRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [loadingDay, setLoadingDay] = useState(false)
+  const [holidays, setHolidays] = useState<Holiday[]>([])
 
   const loadMonth = useCallback(async () => {
     setLoading(true)
-    const data = await window.api.attendance.getCalendarMonth(year, month)
+    const [data, hols] = await Promise.all([
+      window.api.attendance.getCalendarMonth(year, month),
+      window.api.holidays.getAll()
+    ])
     setSummaries(data)
+    setHolidays(hols)
     setLoading(false)
   }, [year, month])
 
   useEffect(() => { loadMonth() }, [loadMonth])
+
+  useEffect(() => {
+    const onRefresh = () => {
+      loadMonth()
+      if (selectedDate) {
+        selectDay(selectedDate)
+      }
+    }
+    window.addEventListener('attendance-changed', onRefresh)
+    return () => window.removeEventListener('attendance-changed', onRefresh)
+  }, [loadMonth, selectedDate])
 
   const selectDay = async (dateStr: string) => {
     setSelectedDate(dateStr)
@@ -72,17 +89,15 @@ export default function CalendarPage() {
     setLoadingDay(false)
   }
 
-  const updateRecord = async (slotId: number, status: AttendanceStatus) => {
+  const updateRecord = async (slotId: number, status: AttendanceStatus, oldStatus: AttendanceStatus | null) => {
     if (!selectedDate) return
-    await window.api.attendance.updateStatus(slotId, selectedDate, status)
-    
-    // Reload both day and month summary
-    const [recs, data] = await Promise.all([
-      window.api.attendance.getByDate(selectedDate),
-      window.api.attendance.getCalendarMonth(year, month),
-    ])
-    setDayRecords(recs)
-    setSummaries(data)
+    await performAction({
+      type: 'updateStatus',
+      slotId,
+      date: selectedDate,
+      oldStatus,
+      newStatus: status
+    })
   }
 
   const prevMonth = () => {
@@ -101,6 +116,10 @@ export default function CalendarPage() {
   const firstDay = getFirstDayOfMonth(year, month) // 0=Sun
 
   const summaryMap = Object.fromEntries(summaries.map((s) => [s.date, s]))
+
+  const isDateHoliday = useCallback((dateStr: string) => {
+    return holidays.some(h => dateStr >= h.start_date && dateStr <= h.end_date)
+  }, [holidays])
 
   const todayStr = now.toISOString().slice(0, 10)
 
@@ -152,7 +171,7 @@ export default function CalendarPage() {
                 const summary = summaryMap[dateStr]
                 const color = dayColor(summary)
                 const isToday = dateStr === todayStr
-                const isSelected = dateStr === selectedDate
+                const isHoliday = isDateHoliday(dateStr)
 
                 return (
                   <button
@@ -163,10 +182,13 @@ export default function CalendarPage() {
                       transition-colors
                       ${isSelected ? 'ring-2 ring-[#2563eb]' : ''}
                       ${isToday ? 'font-semibold' : ''}
-                      ${summary && summary.total > 0 ? 'hover:opacity-80' : 'hover:bg-[#f7f7f5] dark:hover:bg-[#252525]'}
+                      ${isHoliday ? 'bg-amber-50/50 dark:bg-amber-900/20 hover:bg-amber-100 dark:hover:bg-amber-900/40' : summary && summary.total > 0 ? 'hover:opacity-80' : 'hover:bg-[#f7f7f5] dark:hover:bg-[#252525]'}
                     `}
                   >
                     <span className="text-xs text-[#1a1a1a] dark:text-[#e5e5e5] z-10">{day}</span>
+                    {isHoliday && (
+                      <span className="absolute top-1 left-1 text-[8px] font-bold text-amber-600 dark:text-amber-500 bg-amber-100 dark:bg-amber-900/50 px-1 rounded-[2px]">H</span>
+                    )}
                     {summary && summary.total > 0 && (
                       <span
                         className={`absolute bottom-1 w-1.5 h-1.5 rounded-full ${DAY_COLOR[color]}`}
@@ -205,7 +227,12 @@ export default function CalendarPage() {
                   weekday: 'long', month: 'long', day: 'numeric',
                 })}
               </h2>
-              {loadingDay ? (
+              {isDateHoliday(selectedDate) ? (
+                <div className="border border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-900/10 rounded-lg p-4">
+                  <h3 className="text-sm font-semibold text-amber-800 dark:text-amber-500 mb-1">Holiday</h3>
+                  <p className="text-xs text-amber-700 dark:text-amber-400">This is a holiday. Attendance is not counted on this day.</p>
+                </div>
+              ) : loadingDay ? (
                 <p className="text-sm text-[#9b9b9b]">Loading…</p>
               ) : dayRecords.length === 0 ? (
                 <p className="text-sm text-[#9b9b9b]">No classes on this day.</p>
@@ -244,7 +271,7 @@ export default function CalendarPage() {
                             return (
                               <button
                                 key={status}
-                                onClick={() => updateRecord(rec.slot_id, status)}
+                                onClick={() => updateRecord(rec.slot_id, status, hasRecord ? currentStatus : null)}
                                 className={`flex-1 text-xs py-1.5 font-medium transition-colors border-r last:border-r-0 border-[#e9e9e7] dark:border-[#333] ${
                                   isSelected
                                     ? status === 'present' ? 'bg-[#dcfce7] text-[#16a34a] dark:bg-[#16a34a]/20' 

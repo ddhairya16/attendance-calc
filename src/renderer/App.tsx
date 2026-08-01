@@ -11,6 +11,8 @@ import CalendarPage from './pages/Calendar'
 import HistoryPage from './pages/History'
 import SettingsPage from './pages/Settings'
 import SetupWizard from './pages/SetupWizard'
+import { ToastContainer } from './components/Toast'
+import { setupUndoRedoListeners } from './utils/undoRedo'
 
 export default function App() {
   const [isSetup, setIsSetup] = useState<boolean | null>(null)
@@ -26,6 +28,10 @@ export default function App() {
       setTheme(savedTheme)
     }
     init()
+    
+    // Setup global undo/redo listeners
+    const cleanup = setupUndoRedoListeners()
+    return () => cleanup()
   }, [])
 
   // Apply theme class to document
@@ -75,6 +81,7 @@ export default function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>
+      <ToastContainer />
     </HashRouter>
   )
 }

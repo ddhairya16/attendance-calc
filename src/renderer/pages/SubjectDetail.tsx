@@ -57,6 +57,12 @@ export default function SubjectDetail() {
 
   useEffect(() => { load() }, [load])
 
+  useEffect(() => {
+    const onRefresh = () => load()
+    window.addEventListener('attendance-changed', onRefresh)
+    return () => window.removeEventListener('attendance-changed', onRefresh)
+  }, [load])
+
   if (loading) return <div className="flex items-center justify-center h-full text-sm text-[#9b9b9b]">Loading…</div>
 
   if (!stats) {

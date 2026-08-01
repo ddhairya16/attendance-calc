@@ -61,6 +61,17 @@ export function registerAttendanceHandlers(): void {
     }
   )
 
+  // Delete a single attendance record (useful for Undo of new records)
+  ipcMain.handle(
+    'attendance:deleteRecord',
+    (_e, slotId: number, date: string) => {
+      db()
+        .prepare(`DELETE FROM attendance WHERE slot_id = ? AND date = ?`)
+        .run(slotId, date)
+      return { ok: true }
+    }
+  )
+
   // Mark all slots for a day as a given status
   ipcMain.handle('attendance:markDay', (_e, date: string, status: AttendanceStatus) => {
     const semester = db()
