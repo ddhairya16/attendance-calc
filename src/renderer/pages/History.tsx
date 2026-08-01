@@ -83,10 +83,10 @@ export default function HistoryPage() {
           {/* Table */}
           <div className="border border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg overflow-hidden">
             {/* Header */}
-            <div className="grid grid-cols-[1fr_1.5fr_1fr_1fr_100px_auto] gap-3 px-4 py-2.5
+            <div className="grid grid-cols-[100px_minmax(0,1fr)_100px_100px_80px_60px] gap-4 px-5 py-3 items-center
                             bg-[#f7f7f5] dark:bg-[#252525] border-b border-[#e9e9e7] dark:border-[#2a2a2a]">
-              {['Date', 'Subject', 'Type', 'Status', 'Source', ''].map((h) => (
-                <div key={h} className="text-xs font-medium text-[#9b9b9b] uppercase tracking-wide">
+              {['Date', 'Subject', 'Type', 'Status', 'Source', ''].map((h, i) => (
+                <div key={h} className={`text-[11px] font-medium text-[#9b9b9b] uppercase tracking-wider ${i === 5 ? 'text-right' : ''}`}>
                   {h}
                 </div>
               ))}
@@ -98,23 +98,23 @@ export default function HistoryPage() {
               return (
                 <div
                   key={rec.id}
-                  className="grid grid-cols-[1fr_1.5fr_1fr_1fr_100px_auto] gap-3 px-4 py-3
+                  className="grid grid-cols-[100px_minmax(0,1fr)_100px_100px_80px_60px] gap-4 px-5 py-3.5 items-center
                              border-b border-[#f0f0ee] dark:border-[#2a2a2a] last:border-0
                              hover:bg-[#f9f9f9] dark:hover:bg-[#252525] transition-colors"
                 >
-                  <div className="text-xs text-[#6b6b6b] tabular-nums self-center">
+                  <div className="text-xs text-[#6b6b6b] tabular-nums">
                     {formatDate(rec.date)}
                   </div>
-                  <div className="text-sm text-[#1a1a1a] dark:text-[#e5e5e5] truncate self-center">
+                  <div className="text-sm font-medium text-[#1a1a1a] dark:text-[#e5e5e5] truncate">
                     {rec.subject_name}
                   </div>
-                  <div className="text-xs text-[#9b9b9b] self-center">{rec.slot_type}</div>
-                  <div className="self-center">
-                    <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${STATUS_COLORS[rec.status]}`}>
+                  <div className="text-xs text-[#9b9b9b]">{rec.slot_type}</div>
+                  <div>
+                    <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${STATUS_COLORS[rec.status]}`}>
                       {rec.status.charAt(0).toUpperCase() + rec.status.slice(1)}
                     </span>
                   </div>
-                  <div className="self-center">
+                  <div>
                     {rec.auto_marked === 1 ? (
                       <span className="text-[10px] px-1.5 py-0.5 rounded-sm font-semibold uppercase tracking-wider bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
                         AUTO
@@ -125,11 +125,11 @@ export default function HistoryPage() {
                       </span>
                     )}
                   </div>
-                  <div className="self-center flex items-center gap-2">
+                  <div className="text-right">
                     {canToggle && (
                       <button
                         onClick={() => toggleStatus(rec)}
-                        className="text-xs text-[#2563eb] hover:underline"
+                        className="text-xs font-medium text-[#2563eb] hover:text-[#1d4ed8] hover:underline transition-colors"
                       >
                         Flip
                       </button>

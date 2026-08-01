@@ -171,6 +171,7 @@ export default function CalendarPage() {
                 const summary = summaryMap[dateStr]
                 const color = dayColor(summary)
                 const isToday = dateStr === todayStr
+                const isSelected = dateStr === selectedDate
                 const isHoliday = isDateHoliday(dateStr)
 
                 return (
