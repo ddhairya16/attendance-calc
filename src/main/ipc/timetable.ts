@@ -1,6 +1,35 @@
 import { ipcMain } from 'electron'
 import { getDb } from '../db/database'
-import type { TimetableSlot, CreateSlotPayload, DayOfWeek } from '../../shared/types'
+import type { ComponentType, CreateSlotPayload, DayOfWeek, TimetableSlot } from '../../shared/types'
+
+const VALID_DAYS = new Set<DayOfWeek>(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'])
+const VALID_TYPES = new Set<ComponentType>(['Lecture', 'Practical', 'Tutorial'])
+const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
+
+function validateSlotFields(fields: {
+  type: ComponentType
+  day: DayOfWeek
+  start_time: string
+  end_time: string
+}) {
+  if (!VALID_TYPES.has(fields.type)) {
+    throw new Error('Invalid slot component type')
+  }
+  if (!VALID_DAYS.has(fields.day)) {
+    throw new Error('Invalid day of week')
+  }
+  if (
+    typeof fields.start_time !== 'string' ||
+    typeof fields.end_time !== 'string' ||
+    !TIME_RE.test(fields.start_time) ||
+    !TIME_RE.test(fields.end_time)
+  ) {
+    throw new Error('Start and end times must be in valid HH:MM (24-hour) format')
+  }
+  if (fields.end_time <= fields.start_time) {
+    throw new Error('End time must be after start time')
+  }
+}
 
 export function registerTimetableHandlers(): void {
   const db = () => getDb()
@@ -26,6 +55,10 @@ export function registerTimetableHandlers(): void {
 
   // Get slots for a specific day
   ipcMain.handle('timetable:getByDay', (_e, day: DayOfWeek) => {
+    if (!VALID_DAYS.has(day)) {
+      throw new Error('Invalid day of week')
+    }
+
     const semester = db()
       .prepare(`SELECT id FROM semesters WHERE is_active = 1 ORDER BY id DESC LIMIT 1`)
       .get() as { id: number } | undefined
@@ -45,6 +78,11 @@ export function registerTimetableHandlers(): void {
 
   // Create slot
   ipcMain.handle('timetable:create', (_e, payload: CreateSlotPayload) => {
+    if (!Number.isInteger(payload?.subject_id) || payload.subject_id <= 0) {
+      throw new Error('Invalid subject_id')
+    }
+    validateSlotFields(payload)
+
     const result = db()
       .prepare(
         `INSERT INTO timetable_slots (subject_id, type, day, start_time, end_time)
@@ -63,20 +101,26 @@ export function registerTimetableHandlers(): void {
 
     if (!current) throw new Error('Slot not found')
 
+    const subjectId = payload.subject_id ?? current.subject_id
+    if (!Number.isInteger(subjectId) || subjectId <= 0) {
+      throw new Error('Invalid subject_id')
+    }
+
+    const merged = {
+      type: payload.type ?? current.type,
+      day: payload.day ?? current.day,
+      start_time: payload.start_time ?? current.start_time,
+      end_time: payload.end_time ?? current.end_time,
+    }
+    validateSlotFields(merged)
+
     db()
       .prepare(
         `UPDATE timetable_slots
          SET subject_id = ?, type = ?, day = ?, start_time = ?, end_time = ?
          WHERE id = ?`
       )
-      .run(
-        payload.subject_id ?? current.subject_id,
-        payload.type ?? current.type,
-        payload.day ?? current.day,
-        payload.start_time ?? current.start_time,
-        payload.end_time ?? current.end_time,
-        id
-      )
+      .run(subjectId, merged.type, merged.day, merged.start_time, merged.end_time, id)
 
     return { ok: true }
   })
@@ -107,6 +151,13 @@ export function registerTimetableHandlers(): void {
 
   // Copy all slots from one day to another
   ipcMain.handle('timetable:copyDay', (_e, fromDay: DayOfWeek, toDay: DayOfWeek) => {
+    if (!VALID_DAYS.has(fromDay) || !VALID_DAYS.has(toDay)) {
+      throw new Error('Invalid day of week')
+    }
+    if (fromDay === toDay) {
+      throw new Error('Source and destination days must be different')
+    }
+
     const semester = db()
       .prepare(`SELECT id FROM semesters WHERE is_active = 1 ORDER BY id DESC LIMIT 1`)
       .get() as { id: number } | undefined

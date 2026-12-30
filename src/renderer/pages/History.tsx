@@ -1,23 +1,22 @@
-import React, { useEffect, useState, useCallback } from 'react'
-import type { AttendanceRecord, AttendanceStatus } from '../../shared/types'
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react'
+import { parseLocalDate } from '../../shared/dateUtils'
+import type { AttendanceRecord, AttendanceStatus, Subject } from '../../shared/types'
 import { performAction } from '../utils/undoRedo'
+import { toast } from '../components/Toast'
+import { IconSearch } from '../components/Icons'
 
 const STATUS_COLORS: Record<AttendanceStatus, string> = {
-  present: 'bg-[#dcfce7] text-[#16a34a]',
-  absent: 'bg-[#fee2e2] text-[#dc2626]',
-  cancelled: 'bg-[#f7f7f5] text-[#9b9b9b]',
-  holiday: 'bg-[#f7f7f5] text-[#9b9b9b]',
-}
-
-function fmt12(hhmm: string) {
-  if (!hhmm) return ''
-  const [h, m] = hhmm.split(':').map(Number)
-  return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`
+  present: 'status-green',
+  absent: 'status-red',
+  cancelled: 'bg-slate-100 text-slate-600 dark:bg-[#1a1f2e] dark:text-slate-400',
+  holiday: 'status-yellow',
 }
 
 function formatDate(dateStr: string) {
-  return new Date(dateStr + 'T00:00:00').toLocaleDateString('en-IN', {
-    weekday: 'short', month: 'short', day: 'numeric',
+  return parseLocalDate(dateStr).toLocaleDateString('en-IN', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
   })
 }
 
@@ -25,127 +24,262 @@ const PAGE_SIZE = 100
 
 export default function HistoryPage() {
   const [records, setRecords] = useState<AttendanceRecord[]>([])
+  const [subjects, setSubjects] = useState<Subject[]>([])
   const [loading, setLoading] = useState(true)
-  const [offset, setOffset] = useState(0)
   const [hasMore, setHasMore] = useState(true)
+  const recordsCountRef = useRef(0)
 
-  const load = useCallback(async (off = 0) => {
+  // Filters
+  const [search, setSearch] = useState('')
+  const [subjectFilter, setSubjectFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'present' | 'absent' | 'cancelled'>('all')
+
+  const load = useCallback(async (off = 0, limit = PAGE_SIZE) => {
     setLoading(true)
-    const recs = await window.api.attendance.getHistory(PAGE_SIZE, off)
-    if (off === 0) {
-      setRecords(recs)
-    } else {
-      setRecords((prev) => [...prev, ...recs])
+    try {
+      const [recs, subs] = await Promise.all([
+        window.api.attendance.getHistory(limit, off),
+        off === 0 ? window.api.subjects.getAll() : Promise.resolve(null),
+      ])
+      if (off === 0) {
+        recordsCountRef.current = recs.length
+        setRecords(recs)
+        if (subs) setSubjects(subs)
+      } else {
+        setRecords((prev) => {
+          const next = [...prev, ...recs]
+          recordsCountRef.current = next.length
+          return next
+        })
+      }
+      setHasMore(recs.length === limit)
+    } catch {
+      toast('Failed to load attendance history', 'error')
+    } finally {
+      setLoading(false)
     }
-    setHasMore(recs.length === PAGE_SIZE)
-    setLoading(false)
   }, [])
 
-  useEffect(() => { load(0) }, [load])
+  useEffect(() => {
+    void load(0, PAGE_SIZE)
+  }, [load])
 
   useEffect(() => {
-    const onRefresh = () => load(0)
+    const onRefresh = () => {
+      const reloadLimit = Math.min(1000, Math.max(PAGE_SIZE, recordsCountRef.current))
+      void load(0, reloadLimit)
+    }
     window.addEventListener('attendance-changed', onRefresh)
     return () => window.removeEventListener('attendance-changed', onRefresh)
   }, [load])
 
-  const toggleStatus = async (rec: AttendanceRecord) => {
-    const next: AttendanceStatus = rec.status === 'present' ? 'absent' : 'present'
-    await performAction({
-      type: 'updateStatus',
-      slotId: rec.slot_id,
-      date: rec.date,
-      oldStatus: rec.status,
-      newStatus: next
-    })
+  const setStatus = async (rec: AttendanceRecord, next: 'present' | 'absent' | 'cancelled') => {
+    if (rec.status === next) return
+    try {
+      await performAction({
+        type: 'updateStatus',
+        slotId: rec.slot_id,
+        date: rec.date,
+        oldStatus: rec.status,
+        newStatus: next,
+      })
+    } catch {
+      // Error toast already shown by performAction
+    }
   }
 
   const loadMore = () => {
-    const newOffset = offset + PAGE_SIZE
-    setOffset(newOffset)
-    load(newOffset)
+    void load(records.length, PAGE_SIZE)
   }
 
+  const filteredRecords = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return records.filter((rec) => {
+      if (subjectFilter !== 'all' && (rec.subject_name ?? '') !== subjectFilter) return false
+      if (statusFilter !== 'all' && rec.status !== statusFilter) return false
+      if (q) {
+        const hay = `${rec.subject_name ?? ''} ${rec.slot_type ?? ''} ${rec.date}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+  }, [records, search, subjectFilter, statusFilter])
+
+  const subjectNames = useMemo(() => {
+    const names = new Set<string>(subjects.map((s) => s.name))
+    for (const r of records) {
+      if (r.subject_name) names.add(r.subject_name)
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b))
+  }, [subjects, records])
+
   if (loading && records.length === 0) {
-    return <div className="flex items-center justify-center h-full text-sm text-[#9b9b9b]">Loading…</div>
+    return (
+      <div className="flex items-center justify-center h-full text-sm text-slate-500 dark:text-slate-400">
+        Loading…
+      </div>
+    )
   }
 
   return (
-    <div className="p-6 max-w-3xl mx-auto">
-      <h1 className="text-xl font-semibold text-[#1a1a1a] dark:text-[#e5e5e5] mb-6">History</h1>
+    <div className="p-6 max-w-4xl mx-auto">
+      <div className="mb-5">
+        <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+          History
+        </h1>
+        <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+          All logged attendance records for the active semester
+        </p>
+      </div>
+
+      {/* Filters */}
+      {records.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2.5 mb-4">
+          <div className="relative flex-1 min-w-[200px]">
+            <IconSearch
+              size={14}
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 pointer-events-none"
+            />
+            <input
+              type="text"
+              placeholder="Search subject, type, or YYYY-MM-DD…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-white/[0.1]
+                         bg-white dark:bg-[#13161f] text-slate-900 dark:text-slate-100"
+            />
+          </div>
+
+          <select
+            value={subjectFilter}
+            onChange={(e) => setSubjectFilter(e.target.value)}
+            className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-white/[0.1]
+                       bg-white dark:bg-[#13161f] text-slate-900 dark:text-slate-100"
+          >
+            <option value="all">All subjects</option>
+            {subjectNames.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+
+          <div className="inline-flex rounded-lg overflow-hidden border border-slate-200 dark:border-white/[0.1]">
+            {(['all', 'present', 'absent', 'cancelled'] as const).map((st) => (
+              <button
+                type="button"
+                key={st}
+                onClick={() => setStatusFilter(st)}
+                className={`px-2.5 py-1.5 text-xs font-medium transition-colors border-r last:border-r-0 border-slate-200 dark:border-white/[0.1] ${
+                  statusFilter === st
+                    ? 'bg-[#4f46e5] dark:bg-[#6366f1] text-white'
+                    : 'bg-white dark:bg-[#13161f] text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-[#1a1f2e]'
+                }`}
+              >
+                {st.charAt(0).toUpperCase() + st.slice(1)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {records.length === 0 ? (
-        <div className="border border-dashed border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg p-8 text-center">
-          <p className="text-sm text-[#9b9b9b]">No attendance records yet.</p>
+        <div className="border border-dashed border-slate-200 dark:border-white/[0.1] rounded-xl p-8 text-center bg-white/50 dark:bg-[#13161f]/40">
+          <p className="text-sm text-slate-500 dark:text-slate-400">No attendance records yet.</p>
+        </div>
+      ) : filteredRecords.length === 0 ? (
+        <div className="border border-dashed border-slate-200 dark:border-white/[0.1] rounded-xl p-8 text-center bg-white/50 dark:bg-[#13161f]/40">
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            No loaded records match the current filters.
+          </p>
+          {hasMore && (
+            <button
+              type="button"
+              onClick={loadMore}
+              disabled={loading}
+              className="mt-3 btn-secondary text-xs"
+            >
+              {loading ? 'Loading…' : 'Load older records'}
+            </button>
+          )}
         </div>
       ) : (
         <>
-          {/* Table */}
-          <div className="border border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg overflow-hidden">
-            {/* Header */}
-            <div className="grid grid-cols-[100px_minmax(0,1fr)_100px_100px_80px_60px] gap-4 px-5 py-3 items-center
-                            bg-[#f7f7f5] dark:bg-[#252525] border-b border-[#e9e9e7] dark:border-[#2a2a2a]">
-              {['Date', 'Subject', 'Type', 'Status', 'Source', ''].map((h, i) => (
-                <div key={h} className={`text-[11px] font-medium text-[#9b9b9b] uppercase tracking-wider ${i === 5 ? 'text-right' : ''}`}>
+          <div className="card p-0 overflow-hidden">
+            <div className="grid grid-cols-[110px_minmax(0,1fr)_90px_95px_75px_150px] gap-3 px-4 py-3 items-center bg-slate-50/80 dark:bg-[#0b0d12]/60 border-b border-slate-100 dark:border-white/[0.06]">
+              {['Date', 'Subject', 'Type', 'Status', 'Source', 'Actions'].map((h, i) => (
+                <div
+                  key={h}
+                  className={`text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider ${
+                    i === 5 ? 'text-right' : ''
+                  }`}
+                >
                   {h}
                 </div>
               ))}
             </div>
 
-            {/* Rows */}
-            {records.map((rec) => {
-              const canToggle = rec.status === 'present' || rec.status === 'absent'
-              return (
-                <div
-                  key={rec.id}
-                  className="grid grid-cols-[100px_minmax(0,1fr)_100px_100px_80px_60px] gap-4 px-5 py-3.5 items-center
-                             border-b border-[#f0f0ee] dark:border-[#2a2a2a] last:border-0
-                             hover:bg-[#f9f9f9] dark:hover:bg-[#252525] transition-colors"
-                >
-                  <div className="text-xs text-[#6b6b6b] tabular-nums">
-                    {formatDate(rec.date)}
-                  </div>
-                  <div className="text-sm font-medium text-[#1a1a1a] dark:text-[#e5e5e5] truncate">
-                    {rec.subject_name}
-                  </div>
-                  <div className="text-xs text-[#9b9b9b]">{rec.slot_type}</div>
-                  <div>
-                    <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${STATUS_COLORS[rec.status]}`}>
-                      {rec.status.charAt(0).toUpperCase() + rec.status.slice(1)}
-                    </span>
-                  </div>
-                  <div>
-                    {rec.auto_marked === 1 ? (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-sm font-semibold uppercase tracking-wider bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
-                        AUTO
-                      </span>
-                    ) : (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-sm font-semibold uppercase tracking-wider bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400">
-                        MANUAL
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-right">
-                    {canToggle && (
-                      <button
-                        onClick={() => toggleStatus(rec)}
-                        className="text-xs font-medium text-[#2563eb] hover:text-[#1d4ed8] hover:underline transition-colors"
-                      >
-                        Flip
-                      </button>
-                    )}
-                  </div>
+            {filteredRecords.map((rec) => (
+              <div
+                key={rec.id}
+                className="grid grid-cols-[110px_minmax(0,1fr)_90px_95px_75px_150px] gap-3 px-4 py-3 items-center
+                           border-b border-slate-100 dark:border-white/[0.06] last:border-0
+                           hover:bg-slate-50/70 dark:hover:bg-[#1a1f2e]/50 transition-colors"
+              >
+                <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  {formatDate(rec.date)}
                 </div>
-              )
-            })}
+                <div className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                  {rec.subject_name}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">{rec.slot_type}</div>
+                <div>
+                  <span
+                    className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+                      STATUS_COLORS[rec.status]
+                    }`}
+                  >
+                    {rec.status.charAt(0).toUpperCase() + rec.status.slice(1)}
+                  </span>
+                </div>
+                <div>
+                  {rec.auto_marked === 1 ? (
+                    <span className="badge-auto text-[10px] uppercase tracking-wider">AUTO</span>
+                  ) : (
+                    <span className="badge-manual text-[10px] uppercase tracking-wider">MANUAL</span>
+                  )}
+                </div>
+                <div className="flex justify-end gap-1">
+                  {(['present', 'absent', 'cancelled'] as const).map((st) => {
+                    const active = rec.status === st
+                    return (
+                      <button
+                        type="button"
+                        key={st}
+                        disabled={active}
+                        onClick={() => void setStatus(rec, st)}
+                        title={`Mark ${st}`}
+                        className={`px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                          active
+                            ? 'bg-slate-200 dark:bg-[#22283a] text-slate-900 dark:text-slate-100 cursor-default'
+                            : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1a1f2e] hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        {st === 'present' ? 'P' : st === 'absent' ? 'A' : 'C'}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
 
           {hasMore && (
             <button
+              type="button"
               onClick={loadMore}
               disabled={loading}
-              className="mt-4 w-full py-2 text-sm text-[#6b6b6b] border border-[#e9e9e7] dark:border-[#2a2a2a]
-                         rounded-lg hover:bg-[#f7f7f5] dark:hover:bg-[#252525] transition-colors"
+              className="mt-4 w-full btn-secondary py-2 text-xs"
             >
               {loading ? 'Loading…' : 'Load more'}
             </button>

@@ -1,32 +1,32 @@
 import React, { useState } from 'react'
 import type { DayOfWeek } from '../../shared/types'
+import { IconArrowLeft, IconCalendarCheck, IconCheck } from '../components/Icons'
+import { toast } from '../components/Toast'
 
 interface SetupWizardProps {
   onComplete: () => void
 }
 
 const ALL_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-const DAY_LABELS: Record<DayOfWeek, string> = {
-  Mon: 'Monday',
-  Tue: 'Tuesday',
-  Wed: 'Wednesday',
-  Thu: 'Thursday',
-  Fri: 'Friday',
-  Sat: 'Saturday',
-  Sun: 'Sunday',
-}
 
 const PRESETS: { label: string; days: DayOfWeek[] }[] = [
   { label: 'Mon–Fri', days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'] },
   { label: 'Mon–Sat', days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] },
 ]
 
+function sameDaySet(a: DayOfWeek[], b: DayOfWeek[]): boolean {
+  if (a.length !== b.length) return false
+  const sortedA = [...a].sort()
+  const sortedB = [...b].sort()
+  return sortedA.every((d, i) => d === sortedB[i])
+}
+
 export default function SetupWizard({ onComplete }: SetupWizardProps) {
   const [step, setStep] = useState(1)
   const [semesterName, setSemesterName] = useState('')
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
-  const [requirement, setRequirement] = useState(75)
+  const [requirementInput, setRequirementInput] = useState('75')
   const [workingDays, setWorkingDays] = useState<DayOfWeek[]>(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -37,13 +37,42 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
     )
   }
 
+  const handleStep1Continue = () => {
+    if (!semesterName.trim()) {
+      setError('Semester name is required')
+      return
+    }
+    if (!startDate || !endDate) {
+      setError('Both start date and end date are required')
+      return
+    }
+    if (endDate <= startDate) {
+      setError('End date must be after start date')
+      return
+    }
+    setError('')
+    setStep(2)
+  }
+
   const handleFinish = async () => {
-    if (!semesterName.trim()) { setError('Semester name is required'); return }
-    if (!startDate) { setError('Start date is required'); return }
-    if (!endDate) { setError('End date is required'); return }
-    if (endDate <= startDate) { setError('End date must be after start date'); return }
-    if (workingDays.length === 0) { setError('Select at least one working day'); return }
-    if (requirement < 1 || requirement > 100) { setError('Requirement must be between 1 and 100'); return }
+    if (!semesterName.trim()) {
+      setError('Semester name is required')
+      return
+    }
+    if (!startDate || !endDate || endDate <= startDate) {
+      setError('End date must be after start date')
+      return
+    }
+    if (workingDays.length === 0) {
+      setError('Select at least one working day')
+      return
+    }
+
+    const parsedReq = Number(requirementInput)
+    if (!requirementInput.trim() || !Number.isFinite(parsedReq) || parsedReq < 1 || parsedReq > 100) {
+      setError('Requirement must be between 1 and 100')
+      return
+    }
 
     setSaving(true)
     setError('')
@@ -52,98 +81,127 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
         semesterName: semesterName.trim(),
         startDate,
         endDate,
-        requirement,
+        requirement: Math.min(100, Math.max(1, Math.round(parsedReq * 100) / 100)),
         workingDays,
       })
+      toast('Semester setup complete!', 'success')
       onComplete()
     } catch (e) {
-      setError('Failed to save. Please try again.')
+      setError(e instanceof Error ? e.message : 'Failed to save. Please try again.')
       setSaving(false)
     }
   }
 
+  const numericReq = Number(requirementInput)
+
   return (
-    <div className="min-h-screen bg-white flex items-center justify-center p-6">
-      <div className="w-full max-w-md">
-        {/* Header */}
-        <div className="mb-8">
-          <div className="text-xs font-medium text-[#9b9b9b] uppercase tracking-widest mb-2">
-            Step {step} of 2
+    <div className="min-h-screen bg-[#f8fafc] dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+      <div className="w-full max-w-md card p-6 sm:p-7">
+        {/* Step indicators */}
+        <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-lg bg-[#4f46e5] dark:bg-[#6366f1] text-white flex items-center justify-center shadow-sm shadow-indigo-500/20">
+              <IconCalendarCheck size={15} />
+            </div>
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Step {step} of 2
+            </span>
           </div>
-          <h1 className="text-2xl font-semibold text-[#1a1a1a]">
+          <div className="flex items-center gap-1.5">
+            {[1, 2].map((s) => (
+              <span
+                key={s}
+                className={`h-1.5 rounded-full transition-all duration-300 ${
+                  s === step
+                    ? 'w-6 bg-[#4f46e5] dark:bg-[#6366f1]'
+                    : s < step
+                    ? 'w-3 bg-emerald-500'
+                    : 'w-3 bg-slate-200 dark:bg-[#1a1f2e]'
+                }`}
+              />
+            ))}
+          </div>
+        </div>
+
+        {/* Header */}
+        <div className="mb-6">
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
             {step === 1 ? 'Set up your semester' : 'Attendance settings'}
           </h1>
-          <p className="text-[#6b6b6b] text-sm mt-1">
+          <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">
             {step === 1
-              ? 'This takes 30 seconds. You can change everything later.'
-              : 'Configure working days and minimum attendance.'}
+              ? 'Takes 30 seconds. You can adjust everything later in Settings.'
+              : 'Configure working days and minimum attendance threshold.'}
           </p>
         </div>
 
-        {/* Progress bar */}
-        <div className="h-1 bg-[#e9e9e7] rounded-full mb-8">
-          <div
-            className="h-1 bg-[#2563eb] rounded-full transition-all duration-300"
-            style={{ width: step === 1 ? '50%' : '100%' }}
-          />
-        </div>
-
         {step === 1 && (
-          <div className="space-y-5">
+          <div className="space-y-4">
             <div>
-              <label className="block text-sm font-medium text-[#1a1a1a] mb-1.5">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                 Semester name
               </label>
               <input
                 type="text"
                 placeholder="e.g. Semester 5, 2024-25"
                 value={semesterName}
-                onChange={(e) => setSemesterName(e.target.value)}
-                className="w-full border border-[#e9e9e7] rounded-lg px-3 py-2.5 text-sm
-                           focus:border-[#2563eb] outline-none transition-colors"
+                onChange={(e) => {
+                  setSemesterName(e.target.value)
+                  if (error) setError('')
+                }}
+                onKeyDown={(e) => e.key === 'Enter' && handleStep1Continue()}
+                className="w-full border border-slate-200 dark:border-white/[0.1] rounded-lg px-3 py-2.5 text-sm
+                           transition-colors bg-white dark:bg-[#0b0d12]
+                           text-slate-900 dark:text-slate-100"
                 autoFocus
               />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-sm font-medium text-[#1a1a1a] mb-1.5">
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                   Start date
                 </label>
                 <input
                   type="date"
                   value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="w-full border border-[#e9e9e7] rounded-lg px-3 py-2.5 text-sm
-                             focus:border-[#2563eb] outline-none transition-colors"
+                  onChange={(e) => {
+                    setStartDate(e.target.value)
+                    if (error) setError('')
+                  }}
+                  className="w-full border border-slate-200 dark:border-white/[0.1] rounded-lg px-3 py-2.5 text-sm
+                             transition-colors bg-white dark:bg-[#0b0d12]
+                             text-slate-900 dark:text-slate-100 dark:[color-scheme:dark]"
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-[#1a1a1a] mb-1.5">
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                   End date
                 </label>
                 <input
                   type="date"
                   value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className="w-full border border-[#e9e9e7] rounded-lg px-3 py-2.5 text-sm
-                             focus:border-[#2563eb] outline-none transition-colors"
+                  onChange={(e) => {
+                    setEndDate(e.target.value)
+                    if (error) setError('')
+                  }}
+                  className="w-full border border-slate-200 dark:border-white/[0.1] rounded-lg px-3 py-2.5 text-sm
+                             transition-colors bg-white dark:bg-[#0b0d12]
+                             text-slate-900 dark:text-slate-100 dark:[color-scheme:dark]"
                 />
               </div>
             </div>
 
+            {error && (
+              <p className="text-xs font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 px-3 py-2 rounded-lg">
+                {error}
+              </p>
+            )}
+
             <button
-              className="w-full py-2.5 bg-[#2563eb] text-white rounded-lg text-sm font-medium
-                         hover:bg-[#1d4ed8] transition-colors disabled:opacity-50"
-              disabled={!semesterName.trim() || !startDate || !endDate}
-              onClick={() => {
-                if (endDate <= startDate) {
-                  setError('End date must be after start date')
-                  return
-                }
-                setError('')
-                setStep(2)
-              }}
+              type="button"
+              className="w-full btn-primary py-2.5"
+              onClick={handleStep1Continue}
             >
               Continue →
             </button>
@@ -153,29 +211,37 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
         {step === 2 && (
           <div className="space-y-5">
             <div>
-              <label className="block text-sm font-medium text-[#1a1a1a] mb-1.5">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
                 Minimum attendance requirement
               </label>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2.5">
                 <input
                   type="number"
                   min={1}
                   max={100}
-                  value={requirement}
-                  onChange={(e) => setRequirement(Number(e.target.value))}
-                  className="w-24 border border-[#e9e9e7] rounded-lg px-3 py-2.5 text-sm
-                             focus:border-[#2563eb] outline-none transition-colors text-center"
+                  value={requirementInput}
+                  onChange={(e) => {
+                    setRequirementInput(e.target.value)
+                    if (error) setError('')
+                  }}
+                  className="w-24 border border-slate-200 dark:border-white/[0.1] rounded-lg px-3 py-2 text-sm
+                             transition-colors text-center bg-white dark:bg-[#0b0d12]
+                             text-slate-900 dark:text-slate-100 tabular-nums"
                 />
-                <span className="text-sm text-[#6b6b6b]">%</span>
-                <div className="flex gap-1.5 ml-2">
+                <span className="text-sm text-slate-500 dark:text-slate-400">%</span>
+                <div className="flex gap-1.5 ml-auto">
                   {[75, 80, 85].map((r) => (
                     <button
+                      type="button"
                       key={r}
-                      onClick={() => setRequirement(r)}
-                      className={`px-2.5 py-1 rounded text-xs font-medium transition-colors ` +
-                        (requirement === r
-                          ? 'bg-[#2563eb] text-white'
-                          : 'bg-[#f7f7f5] text-[#6b6b6b] hover:bg-[#efefed]')}
+                      onClick={() => {
+                        setRequirementInput(String(r))
+                        if (error) setError('')
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ` +
+                        (numericReq === r
+                          ? 'bg-[#4f46e5] dark:bg-[#6366f1] text-white'
+                          : 'bg-slate-100 dark:bg-[#1a1f2e] text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-[#22283a]')}
                     >
                       {r}%
                     </button>
@@ -185,34 +251,40 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-[#1a1a1a] mb-2">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-2">
                 Working days
               </label>
-              {/* Presets */}
-              <div className="flex gap-2 mb-3">
+              <div className="flex gap-2 mb-2.5">
                 {PRESETS.map((p) => (
                   <button
+                    type="button"
                     key={p.label}
-                    onClick={() => setWorkingDays(p.days)}
-                    className={`px-3 py-1.5 rounded text-xs font-medium transition-colors ` +
-                      (JSON.stringify(workingDays) === JSON.stringify(p.days)
-                        ? 'bg-[#2563eb] text-white'
-                        : 'bg-[#f7f7f5] text-[#6b6b6b] hover:bg-[#efefed]')}
+                    onClick={() => {
+                      setWorkingDays(p.days)
+                      if (error) setError('')
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ` +
+                      (sameDaySet(workingDays, p.days)
+                        ? 'bg-[#4f46e5] dark:bg-[#6366f1] text-white'
+                        : 'bg-slate-100 dark:bg-[#1a1f2e] text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-[#22283a]')}
                   >
                     {p.label}
                   </button>
                 ))}
               </div>
-              {/* Day toggles */}
-              <div className="flex gap-1.5">
+              <div className="grid grid-cols-7 gap-1.5">
                 {ALL_DAYS.map((day) => (
                   <button
+                    type="button"
                     key={day}
-                    onClick={() => toggleDay(day)}
-                    className={`flex-1 py-2 rounded text-xs font-medium transition-colors ` +
+                    onClick={() => {
+                      toggleDay(day)
+                      if (error) setError('')
+                    }}
+                    className={`py-2 rounded-lg text-xs font-medium transition-colors ` +
                       (workingDays.includes(day)
-                        ? 'bg-[#2563eb] text-white'
-                        : 'bg-[#f7f7f5] text-[#6b6b6b] hover:bg-[#efefed] border border-[#e9e9e7]')}
+                        ? 'bg-[#4f46e5] dark:bg-[#6366f1] text-white'
+                        : 'bg-slate-100 dark:bg-[#1a1f2e] text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-[#22283a] border border-slate-200 dark:border-white/[0.08]')}
                   >
                     {day}
                   </button>
@@ -221,24 +293,31 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
             </div>
 
             {error && (
-              <p className="text-sm text-[#dc2626] bg-[#fee2e2] px-3 py-2 rounded">{error}</p>
+              <p className="text-xs font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 px-3 py-2 rounded-lg">
+                {error}
+              </p>
             )}
 
-            <div className="flex gap-3">
+            <div className="flex gap-2.5 pt-1">
               <button
-                onClick={() => setStep(1)}
-                className="flex-1 py-2.5 border border-[#e9e9e7] text-[#6b6b6b] rounded-lg text-sm
-                           font-medium hover:bg-[#f7f7f5] transition-colors"
+                type="button"
+                onClick={() => {
+                  setError('')
+                  setStep(1)
+                }}
+                className="flex-1 btn-secondary py-2.5"
               >
-                ← Back
+                <IconArrowLeft size={14} />
+                Back
               </button>
               <button
+                type="button"
                 onClick={handleFinish}
                 disabled={saving || workingDays.length === 0}
-                className="flex-1 py-2.5 bg-[#2563eb] text-white rounded-lg text-sm font-medium
-                           hover:bg-[#1d4ed8] transition-colors disabled:opacity-50"
+                className="flex-1 btn-primary py-2.5"
               >
-                {saving ? 'Setting up…' : 'Get started →'}
+                <IconCheck size={14} />
+                {saving ? 'Setting up…' : 'Get started'}
               </button>
             </div>
           </div>

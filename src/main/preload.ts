@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('api', {
     getAll: () => ipcRenderer.invoke('semester:getAll'),
     update: (id: number, payload: unknown) => ipcRenderer.invoke('semester:update', id, payload),
     setActive: (id: number) => ipcRenderer.invoke('semester:setActive', id),
+    create: (payload: unknown) => ipcRenderer.invoke('semester:create', payload),
   },
 
   // Subjects
@@ -21,6 +22,18 @@ contextBridge.exposeInMainWorld('api', {
     create: (payload: unknown) => ipcRenderer.invoke('subjects:create', payload),
     update: (id: number, payload: unknown) => ipcRenderer.invoke('subjects:update', id, payload),
     delete: (id: number) => ipcRenderer.invoke('subjects:delete', id),
+  },
+
+  // Chapters
+  chapters: {
+    getBySubject: (subjectId: number) => ipcRenderer.invoke('chapters:getBySubject', subjectId),
+    getAllForActiveSemester: () => ipcRenderer.invoke('chapters:getAllForActiveSemester'),
+    getFocusList: (maxRating?: number) => ipcRenderer.invoke('chapters:getFocusList', maxRating),
+    create: (payload: unknown) => ipcRenderer.invoke('chapters:create', payload),
+    update: (id: number, payload: unknown) => ipcRenderer.invoke('chapters:update', id, payload),
+    setRating: (id: number, rating: number | null) =>
+      ipcRenderer.invoke('chapters:setRating', id, rating),
+    delete: (id: number) => ipcRenderer.invoke('chapters:delete', id),
   },
 
   // Timetable
@@ -51,6 +64,16 @@ contextBridge.exposeInMainWorld('api', {
       ipcRenderer.invoke('attendance:getCalendarMonth', year, month),
     getHistory: (limit: number, offset: number) =>
       ipcRenderer.invoke('attendance:getHistory', limit, offset),
+    sync: () => ipcRenderer.invoke('attendance:sync'),
+    onAutoUpdated: (cb: (payload: { markedCount: number }) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: { markedCount: number }) => {
+        cb(payload)
+      }
+      ipcRenderer.on('attendance:auto-updated', listener)
+      return () => {
+        ipcRenderer.removeListener('attendance:auto-updated', listener)
+      }
+    },
   },
 
   // Holidays
@@ -65,6 +88,7 @@ contextBridge.exposeInMainWorld('api', {
   // Misc
   backups: {
     list: () => ipcRenderer.invoke('backups:list'),
+    restore: (filename: string) => ipcRenderer.invoke('backups:restore', filename),
     openFolder: () => ipcRenderer.invoke('backups:openFolder'),
   },
   settings: {

@@ -65,10 +65,21 @@ export function runMigrations(): void {
       type        TEXT    NOT NULL CHECK(type IN ('full_day','range','vacation'))
     );
 
+    -- Chapters within a subject with optional comfort rating (1..5 or NULL = unrated)
+    CREATE TABLE IF NOT EXISTS chapters (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+      name       TEXT    NOT NULL,
+      rating     INTEGER CHECK(rating IS NULL OR (rating >= 1 AND rating <= 5)),
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT
+    );
+
     -- Indexes for fast attendance lookups
     CREATE INDEX IF NOT EXISTS idx_attendance_date   ON attendance(date);
     CREATE INDEX IF NOT EXISTS idx_attendance_slot   ON attendance(slot_id);
     CREATE INDEX IF NOT EXISTS idx_slots_day         ON timetable_slots(day);
     CREATE INDEX IF NOT EXISTS idx_holidays_dates    ON holidays(start_date, end_date);
+    CREATE INDEX IF NOT EXISTS idx_chapters_subject  ON chapters(subject_id);
   `)
 }

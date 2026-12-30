@@ -1,22 +1,41 @@
 import { ipcMain } from 'electron'
 import { getDb } from '../db/database'
-import type { AttendanceRecord, AttendanceStatus, SubjectStats } from '../../shared/types'
+import { runAutoAttendance } from '../services/attendanceEngine'
+import { calculateAttendanceStats } from '../../shared/attendanceMath'
+import { getLocalDayOfWeek, isValidDateStr } from '../../shared/dateUtils'
+import type {
+  AttendanceRecord,
+  AttendanceStatus,
+  ComponentBreakdown,
+  ComponentType,
+  DayAttendanceSlot,
+  OverallStats,
+  Subject,
+  SubjectStats,
+} from '../../shared/types'
+
+const VALID_STATUSES = new Set<AttendanceStatus>(['present', 'absent', 'cancelled', 'holiday'])
+const COMPONENT_TYPES: readonly ComponentType[] = ['Lecture', 'Practical', 'Tutorial']
 
 export function registerAttendanceHandlers(): void {
   const db = () => getDb()
 
-  // Get all attendance records for a date, including scheduled slots that have no record yet
+  // Get all attendance slots for a date, including scheduled slots that have no record yet
   ipcMain.handle('attendance:getByDate', (_e, dateStr: string) => {
-    const d = new Date(dateStr)
-    const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-    const dayOfWeek = days[d.getDay()]
+    if (!isValidDateStr(dateStr)) {
+      throw new Error(`Invalid date format: "${dateStr}"`)
+    }
 
-    const semester = db().prepare(`SELECT id FROM semesters WHERE is_active = 1`).get() as { id: number } | undefined
+    const dayOfWeek = getLocalDayOfWeek(dateStr)
+
+    const semester = db()
+      .prepare(`SELECT id FROM semesters WHERE is_active = 1 ORDER BY id DESC LIMIT 1`)
+      .get() as { id: number } | undefined
     if (!semester) return []
 
     return db()
       .prepare(
-        `SELECT 
+        `SELECT
             ts.id as slot_id, ts.type as slot_type, ts.day as slot_day,
             ts.start_time, ts.end_time, s.name as subject_name,
             a.id, a.date, a.status, a.auto_marked
@@ -26,11 +45,20 @@ export function registerAttendanceHandlers(): void {
          WHERE s.semester_id = ? AND ts.day = ?
          ORDER BY ts.start_time`
       )
-      .all(dateStr, semester.id, dayOfWeek) as any[]
+      .all(dateStr, semester.id, dayOfWeek) as DayAttendanceSlot[]
   })
 
-  // Get attendance for a date range
+  // Get attendance for a date range (active semester only)
   ipcMain.handle('attendance:getByRange', (_e, startDate: string, endDate: string) => {
+    if (!isValidDateStr(startDate) || !isValidDateStr(endDate)) {
+      throw new Error('Invalid date range')
+    }
+
+    const semester = db()
+      .prepare(`SELECT id FROM semesters WHERE is_active = 1 ORDER BY id DESC LIMIT 1`)
+      .get() as { id: number } | undefined
+    if (!semester) return []
+
     return db()
       .prepare(
         `SELECT a.*, ts.type as slot_type, ts.day as slot_day,
@@ -38,17 +66,27 @@ export function registerAttendanceHandlers(): void {
          FROM attendance a
          JOIN timetable_slots ts ON ts.id = a.slot_id
          JOIN subjects s ON s.id = ts.subject_id
-         WHERE a.date BETWEEN ? AND ?
+         WHERE s.semester_id = ?
+           AND a.date BETWEEN ? AND ?
          ORDER BY a.date DESC, ts.start_time`
       )
-      .all(startDate, endDate) as AttendanceRecord[]
+      .all(semester.id, startDate, endDate) as AttendanceRecord[]
   })
 
   // Update a single attendance record status
   ipcMain.handle(
     'attendance:updateStatus',
     (_e, slotId: number, date: string, status: AttendanceStatus) => {
-      // Upsert — create if doesn't exist, update if it does
+      if (!Number.isInteger(slotId) || slotId <= 0) {
+        throw new Error('Invalid slotId')
+      }
+      if (!isValidDateStr(date)) {
+        throw new Error(`Invalid date format: "${date}"`)
+      }
+      if (!VALID_STATUSES.has(status)) {
+        throw new Error(`Invalid attendance status: "${status}"`)
+      }
+
       db()
         .prepare(
           `INSERT INTO attendance (slot_id, date, status, auto_marked)
@@ -62,28 +100,36 @@ export function registerAttendanceHandlers(): void {
   )
 
   // Delete a single attendance record (useful for Undo of new records)
-  ipcMain.handle(
-    'attendance:deleteRecord',
-    (_e, slotId: number, date: string) => {
-      db()
-        .prepare(`DELETE FROM attendance WHERE slot_id = ? AND date = ?`)
-        .run(slotId, date)
-      return { ok: true }
+  ipcMain.handle('attendance:deleteRecord', (_e, slotId: number, date: string) => {
+    if (!Number.isInteger(slotId) || slotId <= 0) {
+      throw new Error('Invalid slotId')
     }
-  )
+    if (!isValidDateStr(date)) {
+      throw new Error(`Invalid date format: "${date}"`)
+    }
+
+    db()
+      .prepare(`DELETE FROM attendance WHERE slot_id = ? AND date = ?`)
+      .run(slotId, date)
+    return { ok: true }
+  })
 
   // Mark all slots for a day as a given status
   ipcMain.handle('attendance:markDay', (_e, date: string, status: AttendanceStatus) => {
+    if (!isValidDateStr(date)) {
+      throw new Error(`Invalid date format: "${date}"`)
+    }
+    if (!VALID_STATUSES.has(status)) {
+      throw new Error(`Invalid attendance status: "${status}"`)
+    }
+
     const semester = db()
       .prepare(`SELECT id FROM semesters WHERE is_active = 1 ORDER BY id DESC LIMIT 1`)
       .get() as { id: number } | undefined
 
-    if (!semester) return { ok: false }
+    if (!semester) return { ok: false, count: 0 }
 
-    // Get day of week for this date
-    const d = new Date(date)
-    const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-    const dayOfWeek = days[d.getDay()]
+    const dayOfWeek = getLocalDayOfWeek(date)
 
     const slots = db()
       .prepare(
@@ -111,7 +157,7 @@ export function registerAttendanceHandlers(): void {
     return { ok: true, count: slots.length }
   })
 
-  // Get subject-level stats for active semester
+  // Get subject-level stats (with component breakdown) for active semester
   ipcMain.handle('attendance:getSubjectStats', () => {
     const semester = db()
       .prepare(`SELECT * FROM semesters WHERE is_active = 1 ORDER BY id DESC LIMIT 1`)
@@ -120,91 +166,105 @@ export function registerAttendanceHandlers(): void {
     if (!semester) return []
 
     const subjects = db()
-      .prepare(`SELECT * FROM subjects WHERE semester_id = ?`)
-      .all(semester.id) as { id: number; name: string; has_lecture: number; has_practical: number; has_tutorial: number }[]
+      .prepare(`SELECT * FROM subjects WHERE semester_id = ? ORDER BY name`)
+      .all(semester.id) as Subject[]
 
-    const requirement = semester.requirement / 100
+    const subjectSummaryStmt = db().prepare(
+      `SELECT
+         SUM(CASE WHEN a.status = 'present'   THEN 1 ELSE 0 END) as present,
+         SUM(CASE WHEN a.status = 'absent'    THEN 1 ELSE 0 END) as absent,
+         SUM(CASE WHEN a.status = 'cancelled' THEN 1 ELSE 0 END) as cancelled
+       FROM attendance a
+       JOIN timetable_slots ts ON ts.id = a.slot_id
+       WHERE ts.subject_id = ?
+         AND a.status != 'holiday'`
+    )
 
-    return subjects.map((subject) => {
-      const stats = db()
-        .prepare(
-          `SELECT
-             COUNT(*) as total,
-             SUM(CASE WHEN a.status = 'present' THEN 1 ELSE 0 END) as present,
-             SUM(CASE WHEN a.status = 'absent'  THEN 1 ELSE 0 END) as absent,
-             SUM(CASE WHEN a.status = 'cancelled' THEN 1 ELSE 0 END) as cancelled
-           FROM attendance a
-           JOIN timetable_slots ts ON ts.id = a.slot_id
-           WHERE ts.subject_id = ?
-             AND a.status != 'holiday'`
-        )
-        .get(subject.id) as {
-        total: number
-        present: number
-        absent: number
-        cancelled: number
-      }
+    const componentSummaryStmt = db().prepare(
+      `SELECT
+         ts.type,
+         SUM(CASE WHEN a.status = 'present'   THEN 1 ELSE 0 END) as present,
+         SUM(CASE WHEN a.status = 'absent'    THEN 1 ELSE 0 END) as absent,
+         SUM(CASE WHEN a.status = 'cancelled' THEN 1 ELSE 0 END) as cancelled
+       FROM attendance a
+       JOIN timetable_slots ts ON ts.id = a.slot_id
+       WHERE ts.subject_id = ?
+         AND a.status != 'holiday'
+       GROUP BY ts.type`
+    )
 
-      const total = stats.total - (stats.cancelled ?? 0)
-      const present = stats.present ?? 0
-      const absent = stats.absent ?? 0
+    return subjects.map((subject): SubjectStats => {
+      const raw = subjectSummaryStmt.get(subject.id) as
+        | { present: number | null; absent: number | null; cancelled: number | null }
+        | undefined
 
-      const percentage = total > 0 ? (present / total) * 100 : 100
-
-      // Safe bunks = how many more we can miss while staying above requirement
-      // present / (total + x) >= requirement
-      // present >= requirement * (total + x)
-      // present - requirement * total >= requirement * x
-      // x <= (present - requirement * total) / requirement
-      const safeBunks = Math.max(
-        0,
-        Math.floor((present - requirement * total) / requirement)
+      const stats = calculateAttendanceStats(
+        raw?.present ?? 0,
+        raw?.absent ?? 0,
+        raw?.cancelled ?? 0,
+        semester.requirement
       )
 
-      // Lectures needed to reach requirement from current state:
-      // (present + x) / (total + x) >= requirement
-      // present + x >= requirement * total + requirement * x
-      // x(1 - requirement) >= requirement * total - present
-      // x >= (requirement * total - present) / (1 - requirement)
-      const lecturesNeeded =
-        percentage >= requirement * 100
-          ? 0
-          : Math.ceil((requirement * total - present) / (1 - requirement))
+      const compRows = componentSummaryStmt.all(subject.id) as {
+        type: ComponentType
+        present: number | null
+        absent: number | null
+        cancelled: number | null
+      }[]
+      const compMap = new Map(compRows.map((r) => [r.type, r]))
 
-      const status: SubjectStats['status'] =
-        percentage >= requirement * 100
-          ? 'green'
-          : percentage >= (requirement - 0.1) * 100
-          ? 'yellow'
-          : 'red'
+      const componentStats: ComponentBreakdown[] = []
+      for (const compType of COMPONENT_TYPES) {
+        const enabled =
+          (compType === 'Lecture' && subject.has_lecture === 1) ||
+          (compType === 'Practical' && subject.has_practical === 1) ||
+          (compType === 'Tutorial' && subject.has_tutorial === 1)
+        const row = compMap.get(compType)
+        if (!enabled && !row) continue
+
+        const cs = calculateAttendanceStats(
+          row?.present ?? 0,
+          row?.absent ?? 0,
+          row?.cancelled ?? 0,
+          semester.requirement
+        )
+        componentStats.push({
+          type: compType,
+          total: cs.total,
+          present: cs.present,
+          absent: cs.absent,
+          cancelled: cs.cancelled,
+          percentage: cs.percentage,
+        })
+      }
 
       return {
         subject,
-        total,
-        present,
-        absent,
-        cancelled: stats.cancelled ?? 0,
-        percentage,
-        safeBunks,
-        lecturesNeeded,
-        maxMissable: safeBunks,
-        status,
-      } as SubjectStats
+        total: stats.total,
+        present: stats.present,
+        absent: stats.absent,
+        cancelled: stats.cancelled,
+        percentage: stats.percentage,
+        safeBunks: stats.safeBunks,
+        lecturesNeeded: stats.lecturesNeeded,
+        maxMissable: stats.safeBunks,
+        status: stats.status,
+        componentStats,
+      }
     })
   })
 
   // Get overall stats for active semester
-  ipcMain.handle('attendance:getOverallStats', () => {
+  ipcMain.handle('attendance:getOverallStats', (): OverallStats | null => {
     const semester = db()
       .prepare(`SELECT * FROM semesters WHERE is_active = 1 ORDER BY id DESC LIMIT 1`)
       .get() as { id: number; requirement: number } | undefined
 
     if (!semester) return null
 
-    const stats = db()
+    const raw = db()
       .prepare(
         `SELECT
-           COUNT(*) as total,
            SUM(CASE WHEN a.status = 'present'   THEN 1 ELSE 0 END) as present,
            SUM(CASE WHEN a.status = 'absent'    THEN 1 ELSE 0 END) as absent,
            SUM(CASE WHEN a.status = 'cancelled' THEN 1 ELSE 0 END) as cancelled
@@ -214,37 +274,52 @@ export function registerAttendanceHandlers(): void {
          WHERE s.semester_id = ?
            AND a.status != 'holiday'`
       )
-      .get(semester.id) as {
-      total: number
-      present: number
-      absent: number
-      cancelled: number
-    }
+      .get(semester.id) as
+      | { present: number | null; absent: number | null; cancelled: number | null }
+      | undefined
 
-    const total = (stats.total ?? 0) - (stats.cancelled ?? 0)
-    const present = stats.present ?? 0
-    const requirement = semester.requirement
-    const req = requirement / 100
-
-    const percentage = total > 0 ? (present / total) * 100 : 100
-    const safeBunks = Math.max(0, Math.floor((present - req * total) / req))
+    const stats = calculateAttendanceStats(
+      raw?.present ?? 0,
+      raw?.absent ?? 0,
+      raw?.cancelled ?? 0,
+      semester.requirement
+    )
 
     return {
-      totalLectures: total,
-      attended: present,
-      missed: stats.absent ?? 0,
-      percentage,
-      safeBunks,
-      requirement,
+      totalLectures: stats.total,
+      attended: stats.present,
+      missed: stats.absent,
+      percentage: stats.percentage,
+      safeBunks: stats.safeBunks,
+      lecturesNeeded: stats.lecturesNeeded,
+      requirement: semester.requirement,
     }
   })
 
-  // Get calendar data — per-day summary for a month
+  // Get calendar data — per-day summary for a month (active semester, excluding holiday rows)
   ipcMain.handle('attendance:getCalendarMonth', (_e, year: number, month: number) => {
-    const startDate = `${year}-${String(month).padStart(2, '0')}-01`
-    const endDate = `${year}-${String(month).padStart(2, '0')}-31`
+    if (
+      !Number.isInteger(year) ||
+      year < 1000 ||
+      year > 9999 ||
+      !Number.isInteger(month) ||
+      month < 1 ||
+      month > 12
+    ) {
+      throw new Error('Invalid year or month')
+    }
 
-    const rows = db()
+    const semester = db()
+      .prepare(`SELECT id FROM semesters WHERE is_active = 1 ORDER BY id DESC LIMIT 1`)
+      .get() as { id: number } | undefined
+    if (!semester) return []
+
+    const daysInMonth = new Date(year, month, 0).getDate()
+    const mm = String(month).padStart(2, '0')
+    const startDate = `${year}-${mm}-01`
+    const endDate = `${year}-${mm}-${String(daysInMonth).padStart(2, '0')}`
+
+    return db()
       .prepare(
         `SELECT
            a.date,
@@ -255,16 +330,24 @@ export function registerAttendanceHandlers(): void {
          FROM attendance a
          JOIN timetable_slots ts ON ts.id = a.slot_id
          JOIN subjects s ON s.id = ts.subject_id
-         WHERE a.date BETWEEN ? AND ?
+         WHERE s.semester_id = ?
+           AND a.date BETWEEN ? AND ?
+           AND a.status != 'holiday'
          GROUP BY a.date`
       )
-      .all(startDate, endDate)
-
-    return rows
+      .all(semester.id, startDate, endDate)
   })
 
   // History: paginated attendance records
   ipcMain.handle('attendance:getHistory', (_e, limit = 100, offset = 0) => {
+    if (!Number.isInteger(limit) || limit <= 0) {
+      throw new Error('Invalid limit: must be a positive integer')
+    }
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new Error('Invalid offset: must be a non-negative integer')
+    }
+    const safeLimit = Math.min(limit, 1000)
+
     const semester = db()
       .prepare(`SELECT id FROM semesters WHERE is_active = 1 ORDER BY id DESC LIMIT 1`)
       .get() as { id: number } | undefined
@@ -282,6 +365,11 @@ export function registerAttendanceHandlers(): void {
          ORDER BY a.date DESC, ts.start_time
          LIMIT ? OFFSET ?`
       )
-      .all(semester.id, limit, offset) as AttendanceRecord[]
+      .all(semester.id, safeLimit, offset) as AttendanceRecord[]
+  })
+
+  // Trigger auto-attendance sync manually (e.g. after timetable setup or refresh)
+  ipcMain.handle('attendance:sync', () => {
+    return runAutoAttendance()
   })
 }

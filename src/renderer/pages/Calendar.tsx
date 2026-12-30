@@ -1,19 +1,15 @@
-import React, { useEffect, useState, useCallback } from 'react'
-import type { AttendanceRecord, AttendanceStatus, Holiday } from '../../shared/types'
+import React, { useEffect, useState, useCallback, useRef } from 'react'
+import { parseLocalDate, toLocalDateStr } from '../../shared/dateUtils'
+import type { AttendanceStatus, DayAttendanceSlot, Holiday } from '../../shared/types'
 import { performAction } from '../utils/undoRedo'
-
-const STATUS_COLORS: Record<AttendanceStatus, string> = {
-  present: 'bg-[#dcfce7] text-[#16a34a]',
-  absent: 'bg-[#fee2e2] text-[#dc2626]',
-  cancelled: 'bg-[#f7f7f5] text-[#9b9b9b]',
-  holiday: 'bg-[#f7f7f5] text-[#9b9b9b]',
-}
+import { toast } from '../components/Toast'
+import { IconChevronLeft, IconChevronRight, IconCalendar } from '../components/Icons'
 
 const DAY_COLOR: Record<string, string> = {
-  green: 'bg-[#16a34a]',
-  yellow: 'bg-[#ca8a04]',
-  red: 'bg-[#dc2626]',
-  none: 'bg-[#e9e9e7] dark:bg-[#333]',
+  green: 'bg-emerald-500',
+  yellow: 'bg-amber-500',
+  red: 'bg-red-500',
+  none: 'bg-slate-300 dark:bg-slate-600',
 }
 
 function fmt12(hhmm: string) {
@@ -26,7 +22,6 @@ function getDaysInMonth(year: number, month: number) {
 }
 
 function getFirstDayOfMonth(year: number, month: number) {
-  // Returns 0=Sun ... 6=Sat
   return new Date(year, month - 1, 1).getDay()
 }
 
@@ -40,134 +35,220 @@ type DaySummary = {
 
 function dayColor(s: DaySummary | undefined): string {
   if (!s || s.total === 0) return 'none'
-  const pct = s.present / (s.total - s.cancelled)
+  const denom = s.total - s.cancelled
+  if (denom <= 0) return 'none'
+  const pct = s.present / denom
   if (pct >= 1) return 'green'
   if (pct >= 0.5) return 'yellow'
   return 'red'
 }
 
 export default function CalendarPage() {
-  const now = new Date()
-  const [year, setYear] = useState(now.getFullYear())
-  const [month, setMonth] = useState(now.getMonth() + 1)
+  const [year, setYear] = useState(() => new Date().getFullYear())
+  const [month, setMonth] = useState(() => new Date().getMonth() + 1)
   const [summaries, setSummaries] = useState<DaySummary[]>([])
   const [selectedDate, setSelectedDate] = useState<string | null>(null)
-  const [dayRecords, setDayRecords] = useState<AttendanceRecord[]>([])
+  const [dayRecords, setDayRecords] = useState<DayAttendanceSlot[]>([])
   const [loading, setLoading] = useState(true)
   const [loadingDay, setLoadingDay] = useState(false)
   const [holidays, setHolidays] = useState<Holiday[]>([])
+  const [todayStr, setTodayStr] = useState(() => toLocalDateStr(new Date()))
+  const dayReqIdRef = useRef(0)
+  const monthReqIdRef = useRef(0)
 
   const loadMonth = useCallback(async () => {
+    const reqId = ++monthReqIdRef.current
     setLoading(true)
-    const [data, hols] = await Promise.all([
-      window.api.attendance.getCalendarMonth(year, month),
-      window.api.holidays.getAll()
-    ])
-    setSummaries(data)
-    setHolidays(hols)
-    setLoading(false)
+    try {
+      const [data, hols] = await Promise.all([
+        window.api.attendance.getCalendarMonth(year, month),
+        window.api.holidays.getAll(),
+      ])
+      if (monthReqIdRef.current === reqId) {
+        setSummaries(data)
+        setHolidays(hols)
+      }
+    } catch {
+      if (monthReqIdRef.current === reqId) {
+        toast('Failed to load calendar month', 'error')
+      }
+    } finally {
+      if (monthReqIdRef.current === reqId) {
+        setLoading(false)
+      }
+    }
   }, [year, month])
 
-  useEffect(() => { loadMonth() }, [loadMonth])
+  const selectDay = useCallback(async (dateStr: string) => {
+    const reqId = ++dayReqIdRef.current
+    setSelectedDate(dateStr)
+    setLoadingDay(true)
+    try {
+      const recs = await window.api.attendance.getByDate(dateStr)
+      if (dayReqIdRef.current === reqId) {
+        setDayRecords(recs)
+      }
+    } catch {
+      if (dayReqIdRef.current === reqId) {
+        toast('Failed to load day details', 'error')
+      }
+    } finally {
+      if (dayReqIdRef.current === reqId) {
+        setLoadingDay(false)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadMonth()
+  }, [loadMonth])
 
   useEffect(() => {
     const onRefresh = () => {
-      loadMonth()
+      setTodayStr(toLocalDateStr(new Date()))
+      void loadMonth()
       if (selectedDate) {
-        selectDay(selectedDate)
+        void selectDay(selectedDate)
       }
     }
     window.addEventListener('attendance-changed', onRefresh)
     return () => window.removeEventListener('attendance-changed', onRefresh)
-  }, [loadMonth, selectedDate])
+  }, [loadMonth, selectedDate, selectDay])
 
-  const selectDay = async (dateStr: string) => {
-    setSelectedDate(dateStr)
-    setLoadingDay(true)
-    const recs = await window.api.attendance.getByDate(dateStr)
-    setDayRecords(recs)
-    setLoadingDay(false)
-  }
-
-  const updateRecord = async (slotId: number, status: AttendanceStatus | null, oldStatus: AttendanceStatus | null) => {
+  const updateRecord = async (
+    slotId: number,
+    status: AttendanceStatus | null,
+    oldStatus: AttendanceStatus | null
+  ) => {
     if (!selectedDate) return
-    await performAction({
-      type: 'updateStatus',
-      slotId,
-      date: selectedDate,
-      oldStatus,
-      newStatus: status
-    })
+    try {
+      await performAction({
+        type: 'updateStatus',
+        slotId,
+        date: selectedDate,
+        oldStatus,
+        newStatus: status,
+      })
+    } catch {
+      // Error toast already shown by performAction
+    }
   }
 
   const prevMonth = () => {
-    if (month === 1) { setYear(y => y - 1); setMonth(12) }
-    else setMonth(m => m - 1)
+    if (month === 1) {
+      setYear((y) => y - 1)
+      setMonth(12)
+    } else {
+      setMonth((m) => m - 1)
+    }
     setSelectedDate(null)
+    setDayRecords([])
   }
+
   const nextMonth = () => {
-    if (month === 12) { setYear(y => y + 1); setMonth(1) }
-    else setMonth(m => m + 1)
+    if (month === 12) {
+      setYear((y) => y + 1)
+      setMonth(1)
+    } else {
+      setMonth((m) => m + 1)
+    }
     setSelectedDate(null)
+    setDayRecords([])
+  }
+
+  const jumpToToday = () => {
+    const now = new Date()
+    const currentStr = toLocalDateStr(now)
+    setTodayStr(currentStr)
+    setYear(now.getFullYear())
+    setMonth(now.getMonth() + 1)
+    void selectDay(currentStr)
   }
 
   const monthName = new Date(year, month - 1, 1).toLocaleString('default', { month: 'long' })
   const daysInMonth = getDaysInMonth(year, month)
-  const firstDay = getFirstDayOfMonth(year, month) // 0=Sun
+  const firstDay = getFirstDayOfMonth(year, month)
 
   const summaryMap = Object.fromEntries(summaries.map((s) => [s.date, s]))
 
-  const isDateHoliday = useCallback((dateStr: string) => {
-    return holidays.some(h => dateStr >= h.start_date && dateStr <= h.end_date)
-  }, [holidays])
+  const isDateHoliday = useCallback(
+    (dateStr: string) => holidays.some((h) => dateStr >= h.start_date && dateStr <= h.end_date),
+    [holidays]
+  )
 
-  const todayStr = now.toISOString().slice(0, 10)
+  const selectedIsHoliday = selectedDate ? isDateHoliday(selectedDate) : false
+  const visibleHolidayRecords = selectedIsHoliday
+    ? dayRecords.filter((r) => r.id !== null)
+    : dayRecords
 
   return (
-    <div className="p-6 max-w-3xl mx-auto">
-      <h1 className="text-xl font-semibold text-[#1a1a1a] dark:text-[#e5e5e5] mb-6">Calendar</h1>
+    <div className="p-6 max-w-4xl mx-auto">
+      <div className="flex items-center justify-between mb-6">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+            Calendar
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+            Inspect or edit attendance for any day
+          </p>
+        </div>
+        <button type="button" onClick={jumpToToday} className="btn-secondary text-xs">
+          <IconCalendar size={14} />
+          Today
+        </button>
+      </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* Calendar grid */}
-        <div>
-          {/* Month nav */}
+        <div className="card">
           <div className="flex items-center justify-between mb-4">
             <button
+              type="button"
               onClick={prevMonth}
-              className="p-1 text-[#6b6b6b] hover:text-[#1a1a1a] dark:hover:text-[#e5e5e5]"
+              aria-label="Previous month"
+              className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1a1f2e] transition-colors"
             >
-              ‹
+              <IconChevronLeft size={16} />
             </button>
-            <span className="font-medium text-sm text-[#1a1a1a] dark:text-[#e5e5e5]">
+            <span className="font-semibold text-sm text-slate-900 dark:text-slate-100">
               {monthName} {year}
             </span>
             <button
+              type="button"
               onClick={nextMonth}
-              className="p-1 text-[#6b6b6b] hover:text-[#1a1a1a] dark:hover:text-[#e5e5e5]"
+              aria-label="Next month"
+              className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1a1f2e] transition-colors"
             >
-              ›
+              <IconChevronRight size={16} />
             </button>
           </div>
 
-          {/* Day headers */}
-          <div className="grid grid-cols-7 mb-1">
+          <div className="grid grid-cols-7 mb-1.5">
             {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((d) => (
-              <div key={d} className="text-center text-xs text-[#9b9b9b] py-1">{d}</div>
+              <div
+                key={d}
+                className="text-center text-[11px] font-medium text-slate-500 dark:text-slate-400 py-1"
+              >
+                {d}
+              </div>
             ))}
           </div>
 
-          {/* Day cells */}
           {loading ? (
-            <div className="text-center text-sm text-[#9b9b9b] py-8">Loading…</div>
+            <div className="text-center text-sm text-slate-500 dark:text-slate-400 py-10">
+              Loading…
+            </div>
           ) : (
-            <div className="grid grid-cols-7 gap-0.5">
-              {/* Empty cells for offset */}
+            <div className="grid grid-cols-7 gap-1">
               {Array.from({ length: firstDay }).map((_, i) => (
                 <div key={`empty-${i}`} />
               ))}
               {Array.from({ length: daysInMonth }).map((_, i) => {
                 const day = i + 1
-                const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+                const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(
+                  2,
+                  '0'
+                )}`
                 const summary = summaryMap[dateStr]
                 const color = dayColor(summary)
                 const isToday = dateStr === todayStr
@@ -176,19 +257,28 @@ export default function CalendarPage() {
 
                 return (
                   <button
+                    type="button"
                     key={day}
-                    onClick={() => selectDay(dateStr)}
+                    onClick={() => void selectDay(dateStr)}
                     className={`
-                      relative h-9 w-full flex flex-col items-center justify-center rounded text-sm
+                      relative h-10 w-full flex flex-col items-center justify-center rounded-lg text-sm
                       transition-colors
-                      ${isSelected ? 'ring-2 ring-[#2563eb]' : ''}
-                      ${isToday ? 'font-semibold' : ''}
-                      ${isHoliday ? 'bg-amber-50/50 dark:bg-amber-900/20 hover:bg-amber-100 dark:hover:bg-amber-900/40' : summary && summary.total > 0 ? 'hover:opacity-80' : 'hover:bg-[#f7f7f5] dark:hover:bg-[#252525]'}
+                      ${isSelected ? 'ring-2 ring-[#4f46e5] dark:ring-[#6366f1]' : ''}
+                      ${isToday ? 'font-bold' : ''}
+                      ${
+                        isHoliday
+                          ? 'bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25'
+                          : 'hover:bg-slate-100 dark:hover:bg-[#1a1f2e]'
+                      }
                     `}
                   >
-                    <span className="text-xs text-[#1a1a1a] dark:text-[#e5e5e5] z-10">{day}</span>
+                    <span className="text-xs text-slate-900 dark:text-slate-100 tabular-nums">
+                      {day}
+                    </span>
                     {isHoliday && (
-                      <span className="absolute top-1 left-1 text-[8px] font-bold text-amber-600 dark:text-amber-500 bg-amber-100 dark:bg-amber-900/50 px-1 rounded-[2px]">H</span>
+                      <span className="absolute top-0.5 left-1 text-[8px] font-bold text-amber-600 dark:text-amber-400">
+                        H
+                      </span>
                     )}
                     {summary && summary.total > 0 && (
                       <span
@@ -196,7 +286,7 @@ export default function CalendarPage() {
                       />
                     )}
                     {isToday && (
-                      <span className="absolute top-1 right-1 w-1 h-1 rounded-full bg-[#2563eb]" />
+                      <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[#4f46e5] dark:bg-[#6366f1]" />
                     )}
                   </button>
                 )
@@ -205,11 +295,12 @@ export default function CalendarPage() {
           )}
 
           {/* Legend */}
-          <div className="flex gap-4 mt-4 text-xs text-[#9b9b9b]">
+          <div className="flex flex-wrap gap-4 mt-4 pt-3 border-t border-slate-100 dark:border-white/[0.06] text-xs text-slate-500 dark:text-slate-400">
             {[
-              { color: 'bg-[#16a34a]', label: 'Full' },
-              { color: 'bg-[#ca8a04]', label: 'Partial' },
-              { color: 'bg-[#dc2626]', label: 'Mostly absent' },
+              { color: 'bg-emerald-500', label: 'All present' },
+              { color: 'bg-amber-500', label: 'Partial' },
+              { color: 'bg-red-500', label: 'Mostly absent' },
+              { color: 'bg-slate-300 dark:bg-slate-600', label: 'Cancelled only' },
             ].map(({ color, label }) => (
               <div key={label} className="flex items-center gap-1.5">
                 <span className={`w-2 h-2 rounded-full ${color}`} />
@@ -223,68 +314,102 @@ export default function CalendarPage() {
         <div>
           {selectedDate ? (
             <div>
-              <h2 className="text-sm font-medium text-[#1a1a1a] dark:text-[#e5e5e5] mb-3">
-                {new Date(selectedDate + 'T00:00:00').toLocaleDateString('en-IN', {
-                  weekday: 'long', month: 'long', day: 'numeric',
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-3">
+                {parseLocalDate(selectedDate).toLocaleDateString('en-IN', {
+                  weekday: 'long',
+                  month: 'long',
+                  day: 'numeric',
                 })}
               </h2>
-              {isDateHoliday(selectedDate) ? (
-                <div className="border border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-900/10 rounded-lg p-4">
-                  <h3 className="text-sm font-semibold text-amber-800 dark:text-amber-500 mb-1">Holiday</h3>
-                  <p className="text-xs text-amber-700 dark:text-amber-400">This is a holiday. Attendance is not counted on this day.</p>
+
+              {selectedIsHoliday && (
+                <div className="border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 rounded-xl p-4 mb-3">
+                  <h3 className="text-sm font-semibold text-amber-800 dark:text-amber-300 mb-1">
+                    Holiday
+                  </h3>
+                  <p className="text-xs text-amber-700 dark:text-amber-400">
+                    This date falls on a configured holiday. Auto-attendance is skipped.
+                  </p>
                 </div>
-              ) : loadingDay ? (
-                <p className="text-sm text-[#9b9b9b]">Loading…</p>
-              ) : dayRecords.length === 0 ? (
-                <p className="text-sm text-[#9b9b9b]">No classes on this day.</p>
+              )}
+
+              {loadingDay ? (
+                <p className="text-sm text-slate-500 dark:text-slate-400">Loading…</p>
+              ) : visibleHolidayRecords.length === 0 ? (
+                !selectedIsHoliday && (
+                  <div className="border border-dashed border-slate-200 dark:border-white/[0.1] rounded-xl p-6 text-center text-sm text-slate-500 dark:text-slate-400 bg-white/50 dark:bg-[#13161f]/40">
+                    No classes scheduled on this day.
+                  </div>
+                )
               ) : (
-                <div className="space-y-2">
-                  {dayRecords.map((rec) => {
+                <div className="space-y-2.5">
+                  {selectedIsHoliday && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Existing records found on this holiday (you can clear or update them below):
+                    </p>
+                  )}
+                  {visibleHolidayRecords.map((rec) => {
                     const isAuto = rec.auto_marked === 1
-                    const hasRecord = !!rec.id
+                    const hasRecord = rec.id !== null && rec.status !== null
                     const currentStatus = rec.status
 
                     return (
-                      <div
-                        key={rec.slot_id}
-                        className="flex flex-col gap-2 border border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg px-3 py-2.5"
-                      >
-                        <div className="flex justify-between items-start">
+                      <div key={rec.slot_id} className="card px-3.5 py-3 flex flex-col gap-2">
+                        <div className="flex justify-between items-start gap-2">
                           <div className="flex-1 min-w-0">
-                            <div className="text-sm font-medium text-[#1a1a1a] dark:text-[#e5e5e5] truncate">
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
                               {rec.subject_name}
                             </div>
-                            <div className="text-xs text-[#9b9b9b]">
-                              {rec.slot_type} · {rec.start_time ? fmt12(rec.start_time) : ''}
+                            <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                              {rec.slot_type} · {fmt12(rec.start_time)} – {fmt12(rec.end_time)}
                             </div>
                           </div>
-                          {hasRecord && (
-                            <span className={`text-[10px] px-1.5 py-0.5 rounded-sm font-semibold uppercase tracking-wider ${isAuto ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400' : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400'}`}>
+                          {!hasRecord ? (
+                            <span className="badge bg-slate-100 dark:bg-[#1a1f2e] text-slate-500 dark:text-slate-400 text-[10px] uppercase tracking-wider">
+                              Unmarked
+                            </span>
+                          ) : (
+                            <span
+                              className={`text-[10px] uppercase tracking-wider ${
+                                isAuto ? 'badge-auto' : 'badge-manual'
+                              }`}
+                            >
                               {isAuto ? 'AUTO' : 'MANUAL'}
                             </span>
                           )}
                         </div>
 
                         {/* Segmented Control */}
-                        <div className="flex rounded-md overflow-hidden border border-[#e9e9e7] dark:border-[#333] mt-1">
-                            {(['present', 'absent', 'cancelled'] as AttendanceStatus[]).map(status => {
+                        <div className="flex rounded-lg overflow-hidden border border-slate-200 dark:border-white/[0.1]">
+                          {(['present', 'absent', 'cancelled'] as AttendanceStatus[]).map(
+                            (status) => {
                               const isSelected = currentStatus === status && hasRecord
                               return (
                                 <button
+                                  type="button"
                                   key={status}
-                                  onClick={() => updateRecord(rec.slot_id, isSelected ? null : status, hasRecord ? currentStatus : null)}
-                                  className={`flex-1 text-xs py-1.5 font-medium transition-colors border-r last:border-r-0 border-[#e9e9e7] dark:border-[#333] ${
+                                  onClick={() =>
+                                    void updateRecord(
+                                      rec.slot_id,
+                                      isSelected ? null : status,
+                                      hasRecord ? currentStatus : null
+                                    )
+                                  }
+                                  className={`flex-1 text-xs py-1.5 font-medium transition-colors border-r last:border-r-0 border-slate-200 dark:border-white/[0.1] ${
                                     isSelected
-                                      ? status === 'present' ? 'bg-[#dcfce7] text-[#16a34a] dark:bg-[#16a34a]/20' 
-                                        : status === 'absent' ? 'bg-[#fee2e2] text-[#dc2626] dark:bg-[#dc2626]/20'
-                                        : 'bg-[#f7f7f5] text-[#1a1a1a] dark:bg-[#333] dark:text-[#e5e5e5]'
-                                      : 'bg-white dark:bg-[#1a1a1a] text-[#6b6b6b] hover:bg-[#f7f7f5] dark:hover:bg-[#252525]'
+                                      ? status === 'present'
+                                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                        : status === 'absent'
+                                        ? 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300'
+                                        : 'bg-slate-200 text-slate-800 dark:bg-[#22283a] dark:text-slate-100'
+                                      : 'bg-white dark:bg-[#0b0d12] text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-[#1a1f2e]'
                                   }`}
                                 >
                                   {status.charAt(0).toUpperCase() + status.slice(1)}
                                 </button>
                               )
-                            })}
+                            }
+                          )}
                         </div>
                       </div>
                     )
@@ -293,8 +418,8 @@ export default function CalendarPage() {
               )}
             </div>
           ) : (
-            <div className="flex items-center justify-center h-32 text-sm text-[#9b9b9b]">
-              Click a day to view details
+            <div className="card flex items-center justify-center h-40 text-sm text-slate-500 dark:text-slate-400">
+              Click any day on the calendar to view or edit classes
             </div>
           )}
         </div>

@@ -49,6 +49,19 @@ export interface AttendanceRecord {
   end_time?: string
 }
 
+export interface DayAttendanceSlot {
+  id: number | null
+  slot_id: number
+  date: string | null // YYYY-MM-DD
+  status: AttendanceStatus | null
+  auto_marked: number | null
+  subject_name: string
+  slot_type: ComponentType
+  slot_day: DayOfWeek
+  start_time: string
+  end_time: string
+}
+
 export interface Holiday {
   id: number
   semester_id: number
@@ -58,12 +71,40 @@ export interface Holiday {
   type: 'full_day' | 'range' | 'vacation'
 }
 
+export interface Chapter {
+  id: number
+  subject_id: number
+  name: string
+  rating: number | null // 1..5 comfort rating, null = not started / cleared
+  sort_order: number
+  updated_at: string | null
+}
+
+export interface FocusChapter extends Chapter {
+  subject_name: string
+}
+
 export interface AppMeta {
   key: string
   value: string
 }
 
+export interface BackupInfo {
+  name: string
+  mtimeMs: number
+  sizeBytes: number
+}
+
 // --- Calculated types ---
+
+export interface ComponentBreakdown {
+  type: ComponentType
+  total: number
+  present: number
+  absent: number
+  cancelled: number
+  percentage: number
+}
 
 export interface SubjectStats {
   subject: Subject
@@ -76,6 +117,7 @@ export interface SubjectStats {
   lecturesNeeded: number
   maxMissable: number
   status: 'green' | 'yellow' | 'red'
+  componentStats?: ComponentBreakdown[]
 }
 
 export interface OverallStats {
@@ -84,6 +126,7 @@ export interface OverallStats {
   missed: number
   percentage: number
   safeBunks: number
+  lecturesNeeded: number
   requirement: number
 }
 
@@ -140,6 +183,16 @@ export interface CreateSlotPayload {
   end_time: string
 }
 
+export interface CreateChapterPayload {
+  subject_id: number
+  name: string
+  rating?: number | null
+}
+
+export interface CreateSemesterPayload extends SetupPayload {
+  copyFromSemesterId?: number | null
+}
+
 export interface ExportData {
   version: string
   exportedAt: string
@@ -148,4 +201,5 @@ export interface ExportData {
   slots: TimetableSlot[]
   attendance: AttendanceRecord[]
   holidays: Holiday[]
+  chapters?: Chapter[]
 }

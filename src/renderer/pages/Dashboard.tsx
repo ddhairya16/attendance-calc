@@ -1,39 +1,76 @@
-import React, { useEffect, useState, useCallback } from 'react'
+import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
-import type { SubjectStats, OverallStats, Semester } from '../../shared/types'
+import { countWorkingDays, parseLocalDate, toLocalDateStr } from '../../shared/dateUtils'
+import type {
+  FocusChapter,
+  Holiday,
+  OverallStats,
+  Semester,
+  SubjectStats,
+} from '../../shared/types'
+import ChapterRatingControl, { getChapterRatingMeta } from '../components/ChapterRatingControl'
+import { toast } from '../components/Toast'
+import {
+  IconBookMarked,
+  IconChevronRight,
+  IconFlame,
+  IconShieldCheck,
+  IconSparkles,
+  IconTarget,
+} from '../components/Icons'
 
-function toDateStr(d: Date) {
-  return d.toISOString().slice(0, 10)
-}
+function AttendanceRing({
+  percentage,
+  requirement,
+}: {
+  percentage: number
+  requirement: number
+}) {
+  const radius = 38
+  const circumference = 2 * Math.PI * radius
+  const clamped = Math.max(0, Math.min(100, percentage))
+  const offset = circumference - (clamped / 100) * circumference
 
-/**
- * Counts working days between two dates (inclusive), skipping weekends not in workingDays.
- */
-function countWorkingDays(start: Date, end: Date, workingDays: string[]): number {
-  const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-  let count = 0
-  const cur = new Date(start)
-  cur.setHours(0, 0, 0, 0)
-  const endD = new Date(end)
-  endD.setHours(0, 0, 0, 0)
-  while (cur <= endD) {
-    if (workingDays.includes(DAY_NAMES[cur.getDay()])) count++
-    cur.setDate(cur.getDate() + 1)
-  }
-  return count
-}
+  const strokeColor =
+    percentage + 1e-9 >= requirement
+      ? '#10b981'
+      : percentage + 1e-9 >= requirement - 10
+      ? '#f59e0b'
+      : '#ef4444'
 
-function StatusDot({ status }: { status: 'green' | 'yellow' | 'red' }) {
-  const colors = { green: 'bg-[#16a34a]', yellow: 'bg-[#ca8a04]', red: 'bg-[#dc2626]' }
-  return <span className={`inline-block w-2 h-2 rounded-full ${colors[status]}`} />
-}
-
-function Stat({ label, value, sub }: { label: string; value: string | number; sub?: string }) {
   return (
-    <div>
-      <div className="text-2xl font-semibold text-[#1a1a1a] dark:text-[#e5e5e5] tabular-nums">{value}</div>
-      <div className="text-xs text-[#9b9b9b] mt-0.5">{label}</div>
-      {sub && <div className="text-xs text-[#6b6b6b] mt-0.5">{sub}</div>}
+    <div className="relative w-24 h-24 flex-shrink-0 flex items-center justify-center">
+      <svg className="w-24 h-24 -rotate-90" viewBox="0 0 92 92" aria-hidden="true">
+        <circle
+          cx="46"
+          cy="46"
+          r={radius}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="7"
+          className="text-slate-100 dark:text-[#1a1f2e]"
+        />
+        <circle
+          cx="46"
+          cy="46"
+          r={radius}
+          fill="none"
+          stroke={strokeColor}
+          strokeWidth="7"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={offset}
+          className="transition-all duration-500"
+        />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center">
+        <span className="text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+          {percentage.toFixed(0)}%
+        </span>
+        <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+          Overall
+        </span>
+      </div>
     </div>
   )
 }
@@ -43,190 +80,526 @@ export default function Dashboard() {
   const [overall, setOverall] = useState<OverallStats | null>(null)
   const [subjects, setSubjects] = useState<SubjectStats[]>([])
   const [semester, setSemester] = useState<Semester | null>(null)
+  const [holidays, setHolidays] = useState<Holiday[]>([])
+  const [focusChapters, setFocusChapters] = useState<FocusChapter[]>([])
+  const [allChapters, setAllChapters] = useState<FocusChapter[]>([])
+  const [updatingChapterId, setUpdatingChapterId] = useState<number | null>(null)
+  const [todayStr, setTodayStr] = useState(() => toLocalDateStr(new Date()))
   const [loading, setLoading] = useState(true)
+  const todayRef = useRef(todayStr)
+  const reqIdRef = useRef(0)
+  const mountedRef = useRef(true)
+  const skipNextChaptersEventRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const load = useCallback(async () => {
-    const [ov, subs, sem] = await Promise.all([
-      window.api.attendance.getOverallStats(),
-      window.api.attendance.getSubjectStats(),
-      window.api.semester.getActive(),
-    ])
-    setOverall(ov)
-    setSubjects(subs)
-    setSemester(sem)
-    setLoading(false)
+    const reqId = ++reqIdRef.current
+    try {
+      const [ov, subs, sem, hols, focus, chapters] = await Promise.all([
+        window.api.attendance.getOverallStats(),
+        window.api.attendance.getSubjectStats(),
+        window.api.semester.getActive(),
+        window.api.holidays.getAll(),
+        window.api.chapters.getFocusList(3),
+        window.api.chapters.getAllForActiveSemester(),
+      ])
+      if (!mountedRef.current || reqId !== reqIdRef.current) return
+      setOverall(ov)
+      setSubjects(subs)
+      setSemester(sem)
+      setHolidays(hols)
+      setFocusChapters(
+        focus
+          .filter((ch) => ch.rating !== null && ch.rating <= 3)
+          .sort((a, b) => (a.rating ?? 99) - (b.rating ?? 99))
+      )
+      setAllChapters(chapters)
+    } catch {
+      if (mountedRef.current && reqId === reqIdRef.current) {
+        toast('Failed to load dashboard data', 'error')
+      }
+    } finally {
+      if (mountedRef.current && reqId === reqIdRef.current) {
+        setLoading(false)
+      }
+    }
   }, [])
 
   useEffect(() => {
-    load()
+    void load()
   }, [load])
 
   useEffect(() => {
-    const onRefresh = () => load()
+    const onRefresh = () => {
+      void load()
+    }
+    const onChaptersChanged = () => {
+      if (skipNextChaptersEventRef.current) {
+        skipNextChaptersEventRef.current = false
+        return
+      }
+      void load()
+    }
     window.addEventListener('attendance-changed', onRefresh)
-    return () => window.removeEventListener('attendance-changed', onRefresh)
+    window.addEventListener('chapters-changed', onChaptersChanged)
+
+    const timer = setInterval(() => {
+      const nowStr = toLocalDateStr(new Date())
+      if (nowStr !== todayRef.current) {
+        todayRef.current = nowStr
+        setTodayStr(nowStr)
+        void load()
+      }
+    }, 60_000)
+
+    return () => {
+      window.removeEventListener('attendance-changed', onRefresh)
+      window.removeEventListener('chapters-changed', onChaptersChanged)
+      clearInterval(timer)
+    }
   }, [load])
 
-  // --- Semester progress calculation ---
+  const handleChapterRatingChange = async (chapterId: number, nextRating: number | null) => {
+    setUpdatingChapterId(chapterId)
+    try {
+      await window.api.chapters.setRating(chapterId, nextRating)
+      if (nextRating === null) {
+        toast('Cleared chapter rating — moved back to Not started')
+      } else if (nextRating >= 4) {
+        toast('Marked comfortable — removed from focus list', 'success')
+      }
+      skipNextChaptersEventRef.current = true
+      window.dispatchEvent(new CustomEvent('chapters-changed'))
+      await load()
+    } catch {
+      toast('Failed to update chapter rating', 'error')
+    } finally {
+      if (mountedRef.current) {
+        setUpdatingChapterId(null)
+      }
+    }
+  }
+
+  const chapterSummaryBySubject = useMemo(() => {
+    const map = new Map<number, { total: number; started: number; focus: number }>()
+    for (const ch of allChapters) {
+      const entry = map.get(ch.subject_id) ?? { total: 0, started: 0, focus: 0 }
+      entry.total += 1
+      if (ch.rating !== null) {
+        entry.started += 1
+        if (ch.rating <= 3) {
+          entry.focus += 1
+        }
+      }
+      map.set(ch.subject_id, entry)
+    }
+    return map
+  }, [allChapters])
+
+  const hasAnyStartedChapter = useMemo(
+    () => allChapters.some((ch) => ch.rating !== null),
+    [allChapters]
+  )
+
   const semesterProgress = (() => {
     if (!semester) return null
     const workingDays = Array.isArray(semester.working_days)
       ? semester.working_days
-      : JSON.parse(semester.working_days as unknown as string)
-    const start = new Date(semester.start_date)
-    const end = new Date(semester.end_date)
-    const today = new Date()
+      : (JSON.parse(semester.working_days as unknown as string) as Semester['working_days'])
 
-    const totalWorkingDays = countWorkingDays(start, end, workingDays)
-    const elapsed = countWorkingDays(start, today < start ? start : today > end ? end : today, workingDays)
+    const totalWorkingDays = countWorkingDays(
+      semester.start_date,
+      semester.end_date,
+      workingDays,
+      holidays
+    )
 
-    const totalWeeks = Math.ceil(totalWorkingDays / workingDays.length)
-    const currentWeek = Math.ceil(elapsed / workingDays.length)
-
-    // Estimate lectures from attendance data
-    const completedLectures = (overall?.attended ?? 0) + (overall?.missed ?? 0)
-    const totalLectures = overall?.totalLectures ?? 0
-
-    const req = (semester.requirement ?? 75) / 100
-    const present = overall?.attended ?? 0
-
-    // How many lectures we need to attend from here to reach requirement
-    // (present + x) / (totalLectures + x) = req  → simplify for x
-    const mustAttend = totalLectures > 0
-      ? Math.max(0, Math.ceil(req * totalLectures - present))
+    const notStartedYet = todayStr < semester.start_date
+    const startsInDays = notStartedYet
+      ? Math.max(
+          1,
+          Math.round(
+            (parseLocalDate(semester.start_date).getTime() - parseLocalDate(todayStr).getTime()) /
+              86_400_000
+          )
+        )
       : 0
-    const canMiss = Math.max(0, overall?.safeBunks ?? 0)
 
-    const progressPct = totalWorkingDays > 0 ? Math.min(100, (elapsed / totalWorkingDays) * 100) : 0
+    const elapsed = notStartedYet
+      ? 0
+      : countWorkingDays(
+          semester.start_date,
+          todayStr > semester.end_date ? semester.end_date : todayStr,
+          workingDays,
+          holidays
+        )
 
-    return { totalWeeks, currentWeek, progressPct, elapsed, totalWorkingDays, mustAttend, canMiss }
+    const daysPerWeek = workingDays.length
+    const totalWeeks = daysPerWeek > 0 ? Math.ceil(totalWorkingDays / daysPerWeek) : 0
+    const currentWeek =
+      notStartedYet || daysPerWeek === 0
+        ? 0
+        : Math.max(1, Math.ceil(elapsed / daysPerWeek))
+
+    const progressPct =
+      totalWorkingDays > 0 ? Math.min(100, (elapsed / totalWorkingDays) * 100) : 0
+
+    return {
+      totalWeeks,
+      currentWeek,
+      progressPct,
+      elapsed,
+      totalWorkingDays,
+      notStartedYet,
+      startsInDays,
+      mustAttend: overall?.lecturesNeeded ?? 0,
+      canMiss: Math.max(0, overall?.safeBunks ?? 0),
+    }
   })()
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-full text-sm text-[#9b9b9b]">
+      <div className="flex items-center justify-center h-full text-sm text-slate-500 dark:text-slate-400">
         Loading…
       </div>
     )
   }
 
-  const pctColor = (pct: number, req: number) =>
-    pct >= req ? 'text-[#16a34a]' : pct >= req - 10 ? 'text-[#ca8a04]' : 'text-[#dc2626]'
-
   const reqPct = semester?.requirement ?? 75
 
+  const pctColor = (pct: number, req: number) =>
+    pct + 1e-9 >= req
+      ? 'text-emerald-600 dark:text-emerald-400'
+      : pct + 1e-9 >= req - 10
+      ? 'text-amber-600 dark:text-amber-400'
+      : 'text-red-600 dark:text-red-400'
+
   return (
-    <div className="p-6 max-w-4xl mx-auto">
-      {/* Page header */}
-      <div className="mb-6">
-        <h1 className="text-xl font-semibold text-[#1a1a1a] dark:text-[#e5e5e5]">Dashboard</h1>
-        <p className="text-sm text-[#9b9b9b] mt-0.5">{semester?.name ?? ''}</p>
+    <div className="p-6 max-w-5xl mx-auto space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+            Dashboard
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+            {semester?.name ?? 'Active Semester'}
+          </p>
+        </div>
+        {semester && (
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/70 dark:border-indigo-500/20 text-xs font-medium text-[#4f46e5] dark:text-indigo-300 tabular-nums">
+            <IconTarget size={13} />
+            <span>Target {reqPct}%</span>
+          </div>
+        )}
       </div>
 
-      {/* ── Semester Progress Bar ── */}
-      {semesterProgress && (
-        <div className="border border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg p-4 mb-5">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-sm font-medium text-[#1a1a1a] dark:text-[#e5e5e5]">
-              Semester Progress
-            </span>
-            <span className="text-xs text-[#9b9b9b]">
-              Week {semesterProgress.currentWeek} of {semesterProgress.totalWeeks}
-            </span>
-          </div>
-          {/* Bar */}
-          <div className="h-2 bg-[#f0f0ee] dark:bg-[#2a2a2a] rounded-full overflow-hidden mb-3">
-            <div
-              className="h-2 bg-[#2563eb] rounded-full transition-all duration-500"
-              style={{ width: `${semesterProgress.progressPct}%` }}
-            />
-          </div>
-          <div className="flex items-center justify-between text-xs text-[#6b6b6b]">
-            <span>{semesterProgress.elapsed} working days completed</span>
-            <span>{semesterProgress.totalWorkingDays - semesterProgress.elapsed} remaining</span>
-          </div>
-          {overall && overall.totalLectures > 0 && (
-            <div className="mt-3 pt-3 border-t border-[#e9e9e7] dark:border-[#2a2a2a] text-xs text-[#6b6b6b] space-y-0.5">
-              <div>
-                To finish above <strong>{reqPct}%</strong>, attend at least{' '}
-                <strong className="text-[#1a1a1a] dark:text-[#e5e5e5]">
-                  {semesterProgress.mustAttend}
-                </strong>{' '}
-                more lectures.
+      {/* Top Hero Summary: Overall Ring + Bento Stats + Semester Progress */}
+      {(overall || semesterProgress) && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {overall && (
+            <div className="card lg:col-span-7 flex flex-col justify-between gap-4 p-5">
+              <div className="flex items-center gap-5">
+                <AttendanceRing percentage={overall.percentage} requirement={reqPct} />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Overall Attendance
+                  </div>
+                  <div
+                    className={`text-3xl font-bold tabular-nums tracking-tight mt-0.5 ${pctColor(
+                      overall.percentage,
+                      reqPct
+                    )}`}
+                  >
+                    {overall.percentage.toFixed(1)}%
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                    {overall.totalLectures === 0
+                      ? 'No classes recorded yet'
+                      : `${overall.attended} attended out of ${overall.totalLectures} counted classes`}
+                  </div>
+                </div>
               </div>
-              <div>
-                You may safely miss{' '}
-                <strong className={semesterProgress.canMiss > 0 ? 'text-[#16a34a]' : 'text-[#dc2626]'}>
-                  {semesterProgress.canMiss}
-                </strong>{' '}
-                more.
+
+              {/* 4 Bento Stat Tiles */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="rounded-xl bg-slate-50 dark:bg-[#0b0d12] border border-slate-200/70 dark:border-white/[0.06] px-3 py-2.5">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Attended
+                  </div>
+                  <div className="text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                    {overall.attended}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-slate-50 dark:bg-[#0b0d12] border border-slate-200/70 dark:border-white/[0.06] px-3 py-2.5">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Missed
+                  </div>
+                  <div className="text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                    {overall.missed}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-slate-50 dark:bg-[#0b0d12] border border-slate-200/70 dark:border-white/[0.06] px-3 py-2.5">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Safe Bunks
+                  </div>
+                  <div
+                    className={`text-lg font-bold tabular-nums mt-0.5 ${
+                      overall.safeBunks > 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-slate-900 dark:text-slate-100'
+                    }`}
+                  >
+                    {overall.safeBunks}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-slate-50 dark:bg-[#0b0d12] border border-slate-200/70 dark:border-white/[0.06] px-3 py-2.5">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Needed
+                  </div>
+                  <div
+                    className={`text-lg font-bold tabular-nums mt-0.5 ${
+                      overall.lecturesNeeded > 0 || overall.lecturesNeeded === -1
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
+                    {overall.lecturesNeeded === -1 ? '∞' : overall.lecturesNeeded}
+                  </div>
+                </div>
               </div>
+            </div>
+          )}
+
+          {semesterProgress && (
+            <div className="card lg:col-span-5 flex flex-col justify-between p-5">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Semester Progress
+                  </span>
+                  <span className="text-xs font-medium text-[#4f46e5] dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-500/15 px-2 py-0.5 rounded-md tabular-nums">
+                    {semesterProgress.notStartedYet
+                      ? `Starts in ${semesterProgress.startsInDays} day${
+                          semesterProgress.startsInDays !== 1 ? 's' : ''
+                        }`
+                      : `Week ${semesterProgress.currentWeek} of ${semesterProgress.totalWeeks}`}
+                  </span>
+                </div>
+
+                <div className="h-2 bg-slate-100 dark:bg-[#1a1f2e] rounded-full overflow-hidden mb-2.5">
+                  <div
+                    className="h-2 bg-[#4f46e5] dark:bg-[#6366f1] rounded-full transition-all duration-500"
+                    style={{ width: `${semesterProgress.progressPct}%` }}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  <span>{semesterProgress.elapsed} working days done</span>
+                  <span>
+                    {Math.max(0, semesterProgress.totalWorkingDays - semesterProgress.elapsed)}{' '}
+                    remaining
+                  </span>
+                </div>
+
+                {overall && overall.totalLectures > 0 && (
+                  <div className="mt-3.5 pt-3.5 border-t border-slate-100 dark:border-white/[0.06] text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {semesterProgress.mustAttend === -1 ? (
+                      <span className="text-red-600 dark:text-red-400 font-medium">
+                        100% target cannot be recovered mathematically after a missed lecture.
+                      </span>
+                    ) : semesterProgress.mustAttend > 0 ? (
+                      <span>
+                        Attend at least{' '}
+                        <strong className="text-red-600 dark:text-red-400 tabular-nums">
+                          {semesterProgress.mustAttend}
+                        </strong>{' '}
+                        more consecutive lecture
+                        {semesterProgress.mustAttend !== 1 ? 's' : ''} to reach{' '}
+                        <strong className="text-slate-800 dark:text-slate-200">{reqPct}%</strong>.
+                      </span>
+                    ) : (
+                      <span>
+                        On track above{' '}
+                        <strong className="text-slate-800 dark:text-slate-200">{reqPct}%</strong> —
+                        you can safely skip{' '}
+                        <strong className="text-emerald-600 dark:text-emerald-400 tabular-nums">
+                          {semesterProgress.canMiss}
+                        </strong>{' '}
+                        more lecture{semesterProgress.canMiss !== 1 ? 's' : ''}.
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => navigate('/bunk')}
+                className="mt-4 w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-[#1a1f2e] border border-slate-200/80 dark:border-white/[0.08] hover:border-indigo-300 dark:hover:border-indigo-500/40 hover:bg-indigo-50/60 dark:hover:bg-indigo-500/10 transition-colors text-left group"
+              >
+                <span className="flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200">
+                  <IconShieldCheck size={15} className="text-[#4f46e5] dark:text-indigo-400" />
+                  Can I skip upcoming classes?
+                </span>
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-[#4f46e5] dark:text-indigo-400 group-hover:translate-x-0.5 transition-transform">
+                  Check
+                  <IconChevronRight size={13} />
+                </span>
+              </button>
             </div>
           )}
         </div>
       )}
 
-      {/* ── Overall Stats ── */}
-      {overall && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-px bg-[#e9e9e7] dark:bg-[#2a2a2a] rounded-lg overflow-hidden mb-5 border border-[#e9e9e7] dark:border-[#2a2a2a]">
-          {[
-            {
-              label: 'Overall',
-              value: `${overall.percentage.toFixed(1)}%`,
-              sub: `Req. ${reqPct}%`,
-              color: pctColor(overall.percentage, reqPct),
-            },
-            { label: 'Safe bunks', value: overall.safeBunks, sub: 'remaining', color: '' },
-            { label: 'Attended', value: overall.attended, sub: 'lectures', color: '' },
-            { label: 'Missed', value: overall.missed, sub: 'lectures', color: '' },
-          ].map((s) => (
-            <div
-              key={s.label}
-              className="bg-white dark:bg-[#191919] px-5 py-4"
+      {/* Chapters to Pay Attention To */}
+      <section aria-labelledby="focus-chapters-heading">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <IconFlame size={15} className="text-amber-500" />
+            <h2
+              id="focus-chapters-heading"
+              className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider"
             >
-              <div className={`text-2xl font-semibold tabular-nums ${s.color || 'text-[#1a1a1a] dark:text-[#e5e5e5]'}`}>
-                {s.value}
-              </div>
-              <div className="text-xs text-[#9b9b9b] mt-0.5">{s.label}</div>
-              {s.sub && <div className="text-xs text-[#6b6b6b] mt-0.5">{s.sub}</div>}
-            </div>
-          ))}
+              Chapters to Pay Attention To
+            </h2>
+            {focusChapters.length > 0 && (
+              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100/80 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300 tabular-nums">
+                {focusChapters.length}
+              </span>
+            )}
+          </div>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            Started chapters rated 1–3/5
+          </span>
         </div>
-      )}
 
-      {/* ── Can I Bunk shortcut ── */}
-      <button
-        onClick={() => navigate('/bunk')}
-        className="w-full border border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg px-4 py-3 mb-5
-                   flex items-center justify-between text-sm hover:bg-[#f7f7f5] dark:hover:bg-[#252525]
-                   transition-colors text-left"
-      >
-        <span className="text-[#1a1a1a] dark:text-[#e5e5e5] font-medium">Can I skip tomorrow?</span>
-        <span className="text-[#2563eb] text-xs">View →</span>
-      </button>
+        {focusChapters.length === 0 ? (
+          <div className="card p-5 flex items-center justify-between gap-4 border-dashed">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-[#1a1f2e] text-slate-500 dark:text-slate-400 flex items-center justify-center flex-shrink-0">
+                {hasAnyStartedChapter ? (
+                  <IconSparkles size={17} className="text-emerald-500" />
+                ) : (
+                  <IconBookMarked size={17} className="text-[#4f46e5] dark:text-indigo-400" />
+                )}
+              </div>
+              <div>
+                <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                  {hasAnyStartedChapter
+                    ? 'All started chapters are 4–5/5 comfortable — nothing urgent right now'
+                    : 'No chapters started yet — rate chapters inside a subject when you begin studying them'}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {hasAnyStartedChapter
+                    ? 'Any chapter rated 1–3/5 will automatically appear here for quick revision.'
+                    : 'Unrated chapters stay hidden until you assign a 1–5 comfort rating.'}
+                </p>
+              </div>
+            </div>
+            {subjects.length > 0 && (
+              <button
+                type="button"
+                onClick={() => navigate('/subjects')}
+                className="btn-secondary text-xs flex-shrink-0"
+              >
+                Open Subjects
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {focusChapters.map((ch) => {
+              const meta = getChapterRatingMeta(ch.rating)
+              return (
+                <div
+                  key={ch.id}
+                  className="card px-4 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 hover:border-slate-300 dark:hover:border-white/[0.14] transition-colors"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {ch.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/subjects/${ch.subject_id}`)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-indigo-50 text-[#4f46e5] hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:hover:bg-indigo-500/25 transition-colors"
+                      >
+                        {ch.subject_name}
+                      </button>
+                      {meta && (
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border ${meta.pillClass}`}
+                        >
+                          {meta.shortLabel}
+                        </span>
+                      )}
+                    </div>
+                  </div>
 
-      {/* ── Subject Cards ── */}
+                  <div className="flex-shrink-0">
+                    <ChapterRatingControl
+                      compact
+                      value={ch.rating}
+                      disabled={updatingChapterId === ch.id}
+                      onChange={(next) => void handleChapterRatingChange(ch.id, next)}
+                    />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Subject Health Grid */}
       {subjects.length === 0 ? (
-        <div className="border border-dashed border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg p-8 text-center">
-          <p className="text-sm text-[#9b9b9b]">No subjects yet.</p>
+        <div className="border border-dashed border-slate-200 dark:border-white/[0.1] rounded-xl p-8 text-center bg-white/50 dark:bg-[#13161f]/40">
+          <p className="text-sm text-slate-500 dark:text-slate-400">No subjects yet.</p>
           <button
+            type="button"
             onClick={() => navigate('/subjects')}
-            className="mt-3 text-sm text-[#2563eb] hover:underline"
+            className="mt-3 text-sm font-medium text-[#4f46e5] dark:text-indigo-400 hover:underline"
           >
             Add subjects →
           </button>
         </div>
       ) : (
-        <div>
-          <h2 className="text-sm font-medium text-[#9b9b9b] uppercase tracking-wide mb-3">
-            Subjects
-          </h2>
+        <section>
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+              Subjects ({subjects.length})
+            </h2>
+            <button
+              type="button"
+              onClick={() => navigate('/subjects')}
+              className="text-xs font-medium text-[#4f46e5] dark:text-indigo-400 hover:underline"
+            >
+              Manage subjects →
+            </button>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {subjects.map((s) => (
-              <SubjectCard key={s.subject.id} stats={s} requirement={reqPct} onClick={() => navigate(`/subjects/${s.subject.id}`)} />
+              <SubjectCard
+                key={s.subject.id}
+                stats={s}
+                requirement={reqPct}
+                chapterSummary={chapterSummaryBySubject.get(s.subject.id)}
+                onClick={() => navigate(`/subjects/${s.subject.id}`)}
+              />
             ))}
           </div>
-        </div>
+        </section>
       )}
     </div>
   )
@@ -235,55 +608,107 @@ export default function Dashboard() {
 function SubjectCard({
   stats,
   requirement,
+  chapterSummary,
   onClick,
 }: {
   stats: SubjectStats
   requirement: number
+  chapterSummary?: { total: number; started: number; focus: number }
   onClick: () => void
 }) {
-  const { subject, percentage, present, absent, total, safeBunks, status } = stats
+  const { subject, percentage, present, absent, total, safeBunks, lecturesNeeded, status } = stats
   const statusColors = {
-    green: { bar: 'bg-[#16a34a]', text: 'text-[#16a34a]', bg: 'bg-[#dcfce7]' },
-    yellow: { bar: 'bg-[#ca8a04]', text: 'text-[#ca8a04]', bg: 'bg-[#fef9c3]' },
-    red: { bar: 'bg-[#dc2626]', text: 'text-[#dc2626]', bg: 'bg-[#fee2e2]' },
+    green: {
+      bar: 'bg-emerald-500',
+      text: 'text-emerald-600 dark:text-emerald-400',
+      badge: 'status-green',
+    },
+    yellow: {
+      bar: 'bg-amber-500',
+      text: 'text-amber-600 dark:text-amber-400',
+      badge: 'status-yellow',
+    },
+    red: {
+      bar: 'bg-red-500',
+      text: 'text-red-600 dark:text-red-400',
+      badge: 'status-red',
+    },
   }
   const c = statusColors[status]
 
+  const pillLabel =
+    total === 0
+      ? 'No classes yet'
+      : status === 'green'
+      ? `${safeBunks} safe bunk${safeBunks !== 1 ? 's' : ''}`
+      : lecturesNeeded === -1
+      ? '100% unreachable'
+      : `Need ${lecturesNeeded} more`
+
+  const chapterBadge = (() => {
+    if (!chapterSummary || chapterSummary.total === 0) {
+      return {
+        text: 'No chapters yet',
+        cls: 'text-slate-500 dark:text-slate-400 bg-slate-100/80 dark:bg-[#1a1f2e]',
+      }
+    }
+    if (chapterSummary.started === 0) {
+      return {
+        text: `${chapterSummary.total} ch · not started`,
+        cls: 'text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-[#1a1f2e]',
+      }
+    }
+    if (chapterSummary.focus > 0) {
+      return {
+        text: `${chapterSummary.focus} need focus · ${chapterSummary.started} started`,
+        cls: 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/15',
+      }
+    }
+    return {
+      text: `${chapterSummary.started} started · comfortable`,
+      cls: 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15',
+    }
+  })()
+
   return (
     <button
+      type="button"
       onClick={onClick}
-      className="border border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg p-4 text-left
-                 hover:bg-[#f7f7f5] dark:hover:bg-[#252525] transition-colors block w-full"
+      className="card text-left w-full hover:-translate-y-0.5 hover:border-indigo-300/70 dark:hover:border-indigo-500/35 hover:shadow-md hover:shadow-slate-900/[0.04] dark:hover:bg-[#1a1f2e]/70 transition-all block group"
     >
-      <div className="flex items-start justify-between mb-3">
-        <div>
-          <div className="font-medium text-sm text-[#1a1a1a] dark:text-[#e5e5e5]">{subject.name}</div>
-          <div className="text-xs text-[#9b9b9b] mt-0.5">
-            {present}P / {absent}A / {total} total
+      <div className="flex items-start justify-between gap-3 mb-3">
+        <div className="min-w-0">
+          <div className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate group-hover:text-[#4f46e5] dark:group-hover:text-indigo-400 transition-colors">
+            {subject.name}
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+            {present}P · {absent}A · {total} total
           </div>
         </div>
-        <div className={`text-lg font-semibold tabular-nums ${c.text}`}>
+        <div className={`text-lg font-bold tabular-nums flex-shrink-0 ${c.text}`}>
           {percentage.toFixed(1)}%
         </div>
       </div>
 
-      {/* Mini progress bar */}
-      <div className="h-1.5 bg-[#f0f0ee] dark:bg-[#2a2a2a] rounded-full overflow-hidden mb-3">
+      <div className="h-1.5 bg-slate-100 dark:bg-[#1a1f2e] rounded-full overflow-hidden mb-3">
         <div
-          className={`h-1.5 ${c.bar} rounded-full transition-all`}
+          className={`h-1.5 ${c.bar} rounded-full transition-all duration-300`}
           style={{ width: `${Math.min(100, percentage)}%` }}
         />
       </div>
 
-      <div className="flex items-center justify-between">
-        <div className={`text-xs px-2 py-0.5 rounded-full ${c.bg} ${c.text} font-medium`}>
-          {status === 'green'
-            ? `${safeBunks} safe bunk${safeBunks !== 1 ? 's' : ''}`
-            : status === 'yellow'
-            ? 'Borderline'
-            : 'Critical'}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${c.badge}`}>
+            {pillLabel}
+          </span>
+          <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${chapterBadge.cls}`}>
+            {chapterBadge.text}
+          </span>
         </div>
-        <div className="text-xs text-[#9b9b9b]">Req. {requirement}%</div>
+        <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+          Req. {requirement}%
+        </span>
       </div>
     </button>
   )

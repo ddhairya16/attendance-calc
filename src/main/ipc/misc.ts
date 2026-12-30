@@ -1,15 +1,205 @@
+import fs from 'fs'
 import { ipcMain, shell } from 'electron'
 import { getDb } from '../db/database'
-import { listBackups, getBackupsDir } from '../db/backup'
-import type { ExportData, AttendanceRecord, Holiday, Subject, TimetableSlot } from '../../shared/types'
+import { getBackupsDir, listBackups, restoreBackup } from '../db/backup'
+import { isValidDateStr } from '../../shared/dateUtils'
+import type {
+  AttendanceRecord,
+  Chapter,
+  ComponentType,
+  DayOfWeek,
+  ExportData,
+  Holiday,
+  Subject,
+  TimetableSlot,
+} from '../../shared/types'
+
+const VALID_DAYS = new Set<DayOfWeek>(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'])
+const VALID_COMPONENT_TYPES = new Set<ComponentType>(['Lecture', 'Practical', 'Tutorial'])
+const VALID_HOLIDAY_TYPES = new Set<Holiday['type']>(['full_day', 'range', 'vacation'])
+const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
+
+function validateImportPayload(data: unknown): {
+  semesterName: string
+  startDate: string
+  endDate: string
+  workingDays: DayOfWeek[]
+  requirement: number
+  subjects: Subject[]
+  slots: TimetableSlot[]
+  holidays: Holiday[]
+  chapters: Chapter[]
+} {
+  if (!data || typeof data !== 'object') {
+    throw new Error('Invalid import payload')
+  }
+
+  const raw = data as Partial<ExportData>
+  if (!raw.semester || typeof raw.semester !== 'object') {
+    throw new Error('Missing semester in import data')
+  }
+
+  const semesterName =
+    typeof raw.semester.name === 'string' ? raw.semester.name.trim() : ''
+  if (!semesterName) {
+    throw new Error('Semester name is required in import data')
+  }
+
+  const startDate = raw.semester.start_date
+  const endDate = raw.semester.end_date
+  if (!isValidDateStr(startDate) || !isValidDateStr(endDate) || endDate <= startDate) {
+    throw new Error('Invalid semester start/end dates in import data')
+  }
+
+  let parsedWorkingDays: unknown = raw.semester.working_days
+  if (typeof parsedWorkingDays === 'string') {
+    try {
+      parsedWorkingDays = JSON.parse(parsedWorkingDays)
+    } catch {
+      throw new Error('Invalid working_days JSON in import data')
+    }
+  }
+  if (!Array.isArray(parsedWorkingDays)) {
+    throw new Error('Invalid working_days in import data')
+  }
+  const workingDays = Array.from(new Set(parsedWorkingDays as DayOfWeek[])).filter((d) =>
+    VALID_DAYS.has(d)
+  )
+  if (workingDays.length === 0) {
+    throw new Error('At least one valid working day is required in import data')
+  }
+
+  const requirement = raw.semester.requirement
+  if (
+    typeof requirement !== 'number' ||
+    !Number.isFinite(requirement) ||
+    requirement < 1 ||
+    requirement > 100
+  ) {
+    throw new Error('Requirement must be between 1 and 100 in import data')
+  }
+
+  if (!Array.isArray(raw.subjects)) {
+    throw new Error('Invalid subjects list in import data')
+  }
+  const seenSubjectIds = new Set<number>()
+  for (const subject of raw.subjects) {
+    if (
+      !subject ||
+      typeof subject !== 'object' ||
+      typeof subject.id !== 'number' ||
+      !Number.isFinite(subject.id) ||
+      typeof subject.name !== 'string' ||
+      !subject.name.trim()
+    ) {
+      throw new Error('Every imported subject must have a valid id and name')
+    }
+    if (!subject.has_lecture && !subject.has_practical && !subject.has_tutorial) {
+      throw new Error('Every imported subject must have at least one component enabled')
+    }
+    if (seenSubjectIds.has(subject.id)) {
+      throw new Error(`Duplicate subject id in import data: ${subject.id}`)
+    }
+    seenSubjectIds.add(subject.id)
+  }
+
+  if (!Array.isArray(raw.slots)) {
+    throw new Error('Invalid slots list in import data')
+  }
+  for (const slot of raw.slots) {
+    if (
+      !slot ||
+      typeof slot !== 'object' ||
+      typeof slot.subject_id !== 'number' ||
+      !Number.isFinite(slot.subject_id) ||
+      !VALID_COMPONENT_TYPES.has(slot.type) ||
+      !VALID_DAYS.has(slot.day) ||
+      typeof slot.start_time !== 'string' ||
+      typeof slot.end_time !== 'string' ||
+      !TIME_RE.test(slot.start_time) ||
+      !TIME_RE.test(slot.end_time) ||
+      slot.end_time <= slot.start_time
+    ) {
+      throw new Error('Invalid timetable slot in import data')
+    }
+  }
+
+  const holidays = raw.holidays ?? []
+  if (!Array.isArray(holidays)) {
+    throw new Error('Invalid holidays list in import data')
+  }
+  for (const h of holidays) {
+    if (
+      !h ||
+      typeof h !== 'object' ||
+      typeof h.name !== 'string' ||
+      !h.name.trim() ||
+      !isValidDateStr(h.start_date) ||
+      !isValidDateStr(h.end_date) ||
+      h.end_date < h.start_date ||
+      !VALID_HOLIDAY_TYPES.has(h.type)
+    ) {
+      throw new Error('Invalid holiday entry in import data')
+    }
+  }
+
+  const chapters = raw.chapters ?? []
+  if (!Array.isArray(chapters)) {
+    throw new Error('Invalid chapters list in import data')
+  }
+  for (const c of chapters) {
+    const validRating =
+      c?.rating === undefined ||
+      c?.rating === null ||
+      (typeof c.rating === 'number' && Number.isInteger(c.rating) && c.rating >= 1 && c.rating <= 5)
+    const validSortOrder =
+      c?.sort_order === undefined || (typeof c.sort_order === 'number' && Number.isInteger(c.sort_order))
+    const validUpdatedAt =
+      c?.updated_at === undefined || c?.updated_at === null || typeof c.updated_at === 'string'
+
+    if (
+      !c ||
+      typeof c !== 'object' ||
+      typeof c.subject_id !== 'number' ||
+      !Number.isFinite(c.subject_id) ||
+      typeof c.name !== 'string' ||
+      !c.name.trim() ||
+      !validRating ||
+      !validSortOrder ||
+      !validUpdatedAt
+    ) {
+      throw new Error('Invalid chapter entry in import data')
+    }
+  }
+
+  return {
+    semesterName,
+    startDate,
+    endDate,
+    workingDays,
+    requirement,
+    subjects: raw.subjects,
+    slots: raw.slots,
+    holidays,
+    chapters,
+  }
+}
 
 export function registerMiscHandlers(): void {
   const db = () => getDb()
 
   // Backups
   ipcMain.handle('backups:list', () => listBackups())
+  ipcMain.handle('backups:restore', async (_e, filename: string) => {
+    await restoreBackup(filename)
+    return { ok: true }
+  })
   ipcMain.handle('backups:openFolder', () => {
-    shell.openPath(getBackupsDir())
+    const dir = getBackupsDir()
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true })
+    }
+    shell.openPath(dir)
     return { ok: true }
   })
 
@@ -18,10 +208,13 @@ export function registerMiscHandlers(): void {
     const row = db()
       .prepare(`SELECT value FROM app_meta WHERE key = 'theme'`)
       .get() as { value: string } | undefined
-    return row?.value ?? 'light'
+    return row?.value === 'dark' ? 'dark' : 'light'
   })
 
   ipcMain.handle('settings:setTheme', (_e, theme: 'light' | 'dark') => {
+    if (theme !== 'light' && theme !== 'dark') {
+      throw new Error('Invalid theme')
+    }
     db()
       .prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES ('theme', ?)`)
       .run(theme)
@@ -65,6 +258,15 @@ export function registerMiscHandlers(): void {
       .prepare(`SELECT * FROM holidays WHERE semester_id = ?`)
       .all(semester.id) as Holiday[]
 
+    const chapters = db()
+      .prepare(
+        `SELECT c.* FROM chapters c
+         JOIN subjects s ON s.id = c.subject_id
+         WHERE s.semester_id = ?
+         ORDER BY c.subject_id ASC, c.sort_order ASC, c.id ASC`
+      )
+      .all(semester.id) as Chapter[]
+
     const exportData: ExportData = {
       version: '1.0.0',
       exportedAt: new Date().toISOString(),
@@ -73,58 +275,111 @@ export function registerMiscHandlers(): void {
       slots,
       attendance,
       holidays,
+      chapters,
     }
 
     return exportData
   })
 
-  // Import data from JSON (subjects + slots + settings only, not attendance)
+  // Import data from JSON (subjects + slots + holidays + settings, not attendance)
   ipcMain.handle('data:importTemplate', (_e, data: ExportData) => {
-    // Deactivate current semesters
-    db().prepare(`UPDATE semesters SET is_active = 0`).run()
+    const valid = validateImportPayload(data)
 
-    // Insert new semester
-    const semResult = db()
-      .prepare(
-        `INSERT INTO semesters (name, start_date, end_date, working_days, requirement, is_active)
-         VALUES (?, ?, ?, ?, ?, 1)`
-      )
-      .run(
-        data.semester.name,
-        data.semester.start_date,
-        data.semester.end_date,
-        typeof data.semester.working_days === 'string'
-          ? data.semester.working_days
-          : JSON.stringify(data.semester.working_days),
-        data.semester.requirement
-      )
+    const runImport = db().transaction(() => {
+      db().prepare(`UPDATE semesters SET is_active = 0`).run()
 
-    const newSemesterId = semResult.lastInsertRowid as number
-    const subjectIdMap: Record<number, number> = {}
-
-    // Insert subjects
-    for (const subject of data.subjects) {
-      const r = db()
+      const semResult = db()
         .prepare(
-          `INSERT INTO subjects (semester_id, name, has_lecture, has_practical, has_tutorial)
-           VALUES (?, ?, ?, ?, ?)`
+          `INSERT INTO semesters (name, start_date, end_date, working_days, requirement, is_active)
+           VALUES (?, ?, ?, ?, ?, 1)`
         )
-        .run(newSemesterId, subject.name, subject.has_lecture, subject.has_practical, subject.has_tutorial)
-      subjectIdMap[subject.id] = r.lastInsertRowid as number
-    }
-
-    // Insert slots (remapping subject IDs)
-    for (const slot of data.slots) {
-      const newSubjectId = subjectIdMap[slot.subject_id]
-      if (!newSubjectId) continue
-      db()
-        .prepare(
-          `INSERT INTO timetable_slots (subject_id, type, day, start_time, end_time)
-           VALUES (?, ?, ?, ?, ?)`
+        .run(
+          valid.semesterName,
+          valid.startDate,
+          valid.endDate,
+          JSON.stringify(valid.workingDays),
+          valid.requirement
         )
-        .run(newSubjectId, slot.type, slot.day, slot.start_time, slot.end_time)
-    }
 
-    return { ok: true, semesterId: newSemesterId }
+      const newSemesterId = Number(semResult.lastInsertRowid)
+      db().prepare(`DELETE FROM app_meta WHERE key = ?`).run(`last_opened_${newSemesterId}`)
+      const subjectIdMap = new Map<number, number>()
+
+      const insertSubject = db().prepare(
+        `INSERT INTO subjects (semester_id, name, has_lecture, has_practical, has_tutorial)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+
+      for (const subject of valid.subjects) {
+        const hasLecture = subject.has_lecture ? 1 : 0
+        const hasPractical = subject.has_practical ? 1 : 0
+        const hasTutorial = subject.has_tutorial ? 1 : 0
+        const r = insertSubject.run(
+          newSemesterId,
+          subject.name.trim(),
+          hasLecture,
+          hasPractical,
+          hasTutorial
+        )
+        subjectIdMap.set(subject.id, Number(r.lastInsertRowid))
+      }
+
+      const insertSlot = db().prepare(
+        `INSERT INTO timetable_slots (subject_id, type, day, start_time, end_time)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+
+      for (const slot of valid.slots) {
+        const newSubjectId = subjectIdMap.get(slot.subject_id)
+        if (!newSubjectId) continue
+        insertSlot.run(newSubjectId, slot.type, slot.day, slot.start_time, slot.end_time)
+      }
+
+      const insertHoliday = db().prepare(
+        `INSERT INTO holidays (semester_id, start_date, end_date, name, type)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+
+      for (const holiday of valid.holidays) {
+        insertHoliday.run(
+          newSemesterId,
+          holiday.start_date,
+          holiday.end_date,
+          holiday.name.trim(),
+          holiday.type
+        )
+      }
+
+      const insertChapter = db().prepare(
+        `INSERT INTO chapters (subject_id, name, rating, sort_order, updated_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      const nextSortBySubject = new Map<number, number>()
+
+      for (const chapter of valid.chapters) {
+        const newSubjectId = subjectIdMap.get(chapter.subject_id)
+        if (!newSubjectId) continue
+
+        const fallbackSort = nextSortBySubject.get(newSubjectId) ?? 0
+        const sortOrder =
+          typeof chapter.sort_order === 'number' ? chapter.sort_order : fallbackSort
+        nextSortBySubject.set(newSubjectId, Math.max(fallbackSort, sortOrder) + 1)
+
+        const rating = chapter.rating === undefined ? null : chapter.rating
+        const updatedAt =
+          rating === null
+            ? null
+            : typeof chapter.updated_at === 'string' && chapter.updated_at
+              ? chapter.updated_at
+              : new Date().toISOString()
+
+        insertChapter.run(newSubjectId, chapter.name.trim(), rating, sortOrder, updatedAt)
+      }
+
+      return newSemesterId
+    })
+
+    const semesterId = runImport()
+    return { ok: true, semesterId }
   })
 }

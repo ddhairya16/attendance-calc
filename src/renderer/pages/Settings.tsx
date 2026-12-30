@@ -1,51 +1,130 @@
-import React, { useEffect, useState, useCallback } from 'react'
-import type { Semester, Holiday, DayOfWeek, ExportData } from '../../shared/types'
+import React, { useEffect, useState, useCallback, useRef } from 'react'
+import { toLocalDateStr } from '../../shared/dateUtils'
+import type {
+  BackupInfo,
+  DayOfWeek,
+  ExportData,
+  Holiday,
+  Semester,
+} from '../../shared/types'
+import ConfirmModal from '../components/ConfirmModal'
+import NewSemesterModal from '../components/NewSemesterModal'
+import { toast } from '../components/Toast'
+import { clearUndoHistory } from '../utils/undoRedo'
+import {
+  IconDownload,
+  IconUpload,
+  IconFolderOpen,
+  IconRotateCcw,
+  IconPlus,
+  IconPlusCircle,
+  IconPencil,
+  IconTrash,
+  IconSun,
+  IconMoon,
+} from '../components/Icons'
 
 const ALL_DAYS: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-const DAY_LABELS: Record<DayOfWeek, string> = {
-  Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday',
-  Fri: 'Friday', Sat: 'Saturday', Sun: 'Sunday',
-}
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({
+  title,
+  action,
+  children,
+}: {
+  title: string
+  action?: React.ReactNode
+  children: React.ReactNode
+}) {
   return (
-    <div className="mb-8">
-      <h2 className="text-xs font-medium text-[#9b9b9b] uppercase tracking-wide mb-3">{title}</h2>
-      <div className="border border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg overflow-hidden">
-        {children}
+    <div className="mb-7">
+      <div className="flex items-center justify-between gap-2 mb-3">
+        <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+          {title}
+        </h2>
+        {action}
       </div>
+      <div className="card p-0 overflow-hidden">{children}</div>
     </div>
   )
 }
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between px-4 py-3 border-b border-[#f0f0ee] dark:border-[#2a2a2a] last:border-0">
-      <span className="text-sm text-[#6b6b6b]">{label}</span>
+    <div className="flex items-center justify-between gap-4 px-4 py-3 border-b border-slate-100 dark:border-white/[0.06] last:border-0">
+      <span className="text-sm text-slate-600 dark:text-slate-400">{label}</span>
       <div className="flex-shrink-0">{children}</div>
     </div>
   )
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function isValidImportObject(data: unknown): data is ExportData {
+  if (!data || typeof data !== 'object') return false
+  const d = data as Partial<ExportData>
+  if (!d.semester || typeof d.semester !== 'object') return false
+  if (typeof d.semester.name !== 'string' || !d.semester.name.trim()) return false
+  if (typeof d.semester.start_date !== 'string' || typeof d.semester.end_date !== 'string') {
+    return false
+  }
+  if (d.semester.end_date <= d.semester.start_date) return false
+  if (
+    typeof d.semester.requirement !== 'number' ||
+    d.semester.requirement < 1 ||
+    d.semester.requirement > 100
+  ) {
+    return false
+  }
+  const wd = Array.isArray(d.semester.working_days)
+    ? d.semester.working_days
+    : typeof d.semester.working_days === 'string'
+    ? (() => {
+        try {
+          return JSON.parse(d.semester.working_days as unknown as string)
+        } catch {
+          return null
+        }
+      })()
+    : null
+  if (!Array.isArray(wd) || wd.length === 0) return false
+  if (!Array.isArray(d.subjects) || !Array.isArray(d.slots)) return false
+  return true
+}
+
 export default function SettingsPage() {
   const [semester, setSemester] = useState<Semester | null>(null)
+  const [allSemesters, setAllSemesters] = useState<Semester[]>([])
   const [holidays, setHolidays] = useState<Holiday[]>([])
-  const [backups, setBackups] = useState<string[]>([])
+  const [backups, setBackups] = useState<BackupInfo[]>([])
+  const [appVersion, setAppVersion] = useState<string>('')
+  const [theme, setTheme] = useState<'light' | 'dark'>('light')
   const [loading, setLoading] = useState(true)
+
+  // New semester modal
+  const [newSemModalOpen, setNewSemModalOpen] = useState(false)
+  const [switchingSemester, setSwitchingSemester] = useState(false)
 
   // Edit semester
   const [editSem, setEditSem] = useState(false)
+  const [semError, setSemError] = useState('')
+  const [savingSem, setSavingSem] = useState(false)
   const [semForm, setSemForm] = useState({
     semesterName: '',
     startDate: '',
     endDate: '',
-    requirement: 75,
+    requirement: '75',
     workingDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'] as DayOfWeek[],
   })
 
   // Holiday form
   const [showHolForm, setShowHolForm] = useState(false)
   const [editHolId, setEditHolId] = useState<number | null>(null)
+  const [holError, setHolError] = useState('')
+  const [savingHol, setSavingHol] = useState(false)
   const [holForm, setHolForm] = useState({
     name: '',
     startDate: '',
@@ -53,37 +132,186 @@ export default function SettingsPage() {
     type: 'full_day' as Holiday['type'],
   })
 
-  const load = useCallback(async () => {
-    const [sem, hols, bups] = await Promise.all([
-      window.api.semester.getActive(),
-      window.api.holidays.getAll(),
-      window.api.backups.list(),
-    ])
-    setSemester(sem)
-    if (sem) {
-      const wd = Array.isArray(sem.working_days)
-        ? sem.working_days
-        : JSON.parse(sem.working_days as unknown as string)
-      setSemForm({
-        semesterName: sem.name,
-        startDate: sem.start_date,
-        endDate: sem.end_date,
-        requirement: sem.requirement,
-        workingDays: wd,
-      })
+  // Confirm modals
+  const [deleteHolTarget, setDeleteHolTarget] = useState<Holiday | null>(null)
+  const [deletingHol, setDeletingHol] = useState(false)
+  const [restoreTarget, setRestoreTarget] = useState<BackupInfo | null>(null)
+  const [restoring, setRestoring] = useState(false)
+  const [pendingImportData, setPendingImportData] = useState<ExportData | null>(null)
+  const [importing, setImporting] = useState(false)
+
+  const reqIdRef = useRef(0)
+  const mountedRef = useRef(true)
+  const skipNextAttendanceEventRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
     }
-    setHolidays(hols)
-    setBackups(bups)
-    setLoading(false)
   }, [])
 
-  useEffect(() => { load() }, [load])
+  const resetTransientForms = useCallback(() => {
+    setEditSem(false)
+    setSemError('')
+    setShowHolForm(false)
+    setEditHolId(null)
+    setHolError('')
+    setDeleteHolTarget(null)
+    setPendingImportData(null)
+  }, [])
+
+  const populateSemForm = useCallback((sem: Semester | null) => {
+    if (!sem) return
+    const wd = Array.isArray(sem.working_days)
+      ? sem.working_days
+      : (JSON.parse(sem.working_days as unknown as string) as DayOfWeek[])
+    setSemForm({
+      semesterName: sem.name,
+      startDate: sem.start_date,
+      endDate: sem.end_date,
+      requirement: String(sem.requirement),
+      workingDays: wd,
+    })
+  }, [])
+
+  const load = useCallback(async () => {
+    const reqId = ++reqIdRef.current
+    try {
+      const [sem, sems, hols, bups, ver, savedTheme] = await Promise.all([
+        window.api.semester.getActive(),
+        window.api.semester.getAll(),
+        window.api.holidays.getAll(),
+        window.api.backups.list(),
+        window.api.app.getVersion(),
+        window.api.settings.getTheme(),
+      ])
+      if (!mountedRef.current || reqId !== reqIdRef.current) return
+      setSemester(sem)
+      setAllSemesters(sems)
+      populateSemForm(sem)
+      setHolidays(hols)
+      setBackups(bups)
+      setAppVersion(ver)
+      setTheme(savedTheme)
+    } catch {
+      if (mountedRef.current && reqId === reqIdRef.current) {
+        toast('Failed to load settings', 'error')
+      }
+    } finally {
+      if (mountedRef.current && reqId === reqIdRef.current) {
+        setLoading(false)
+      }
+    }
+  }, [populateSemForm])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  useEffect(() => {
+    const onThemeChanged = (e: Event) => {
+      const next = (e as CustomEvent<'light' | 'dark'>).detail
+      if (next === 'light' || next === 'dark') {
+        setTheme(next)
+      }
+    }
+    const onAttendanceChanged = () => {
+      if (skipNextAttendanceEventRef.current) {
+        skipNextAttendanceEventRef.current = false
+        return
+      }
+      resetTransientForms()
+      void load()
+    }
+    window.addEventListener('theme-changed', onThemeChanged)
+    window.addEventListener('attendance-changed', onAttendanceChanged)
+    return () => {
+      window.removeEventListener('theme-changed', onThemeChanged)
+      window.removeEventListener('attendance-changed', onAttendanceChanged)
+    }
+  }, [load, resetTransientForms])
+
+  const openEditSemester = () => {
+    populateSemForm(semester)
+    setSemError('')
+    setEditSem(true)
+  }
 
   const saveSemester = async () => {
     if (!semester) return
-    await window.api.semester.update(semester.id, semForm)
-    setEditSem(false)
-    load()
+    const trimmedName = semForm.semesterName.trim()
+    if (!trimmedName) {
+      setSemError('Semester name is required')
+      return
+    }
+    if (!semForm.startDate || !semForm.endDate) {
+      setSemError('Start and end dates are required')
+      return
+    }
+    if (semForm.endDate <= semForm.startDate) {
+      setSemError('End date must be after start date')
+      return
+    }
+    const req = Number(semForm.requirement)
+    if (!semForm.requirement.trim() || !Number.isFinite(req) || req < 1 || req > 100) {
+      setSemError('Requirement must be between 1 and 100')
+      return
+    }
+    if (semForm.workingDays.length === 0) {
+      setSemError('Select at least one working day')
+      return
+    }
+
+    setSavingSem(true)
+    setSemError('')
+    try {
+      await window.api.semester.update(semester.id, {
+        semesterName: trimmedName,
+        startDate: semForm.startDate,
+        endDate: semForm.endDate,
+        requirement: req,
+        workingDays: semForm.workingDays,
+      })
+      if (!mountedRef.current) return
+      setEditSem(false)
+      toast('Semester settings saved', 'success')
+      skipNextAttendanceEventRef.current = true
+      window.dispatchEvent(new CustomEvent('attendance-changed'))
+      await load()
+    } catch (e) {
+      if (mountedRef.current) {
+        setSemError(e instanceof Error ? e.message : 'Failed to save semester settings')
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSavingSem(false)
+      }
+    }
+  }
+
+  const handleSwitchSemester = async (id: number) => {
+    if (switchingSemester) return
+    if (semester && id === semester.id) return
+    setSwitchingSemester(true)
+    try {
+      await window.api.semester.setActive(id)
+      clearUndoHistory()
+      await window.api.attendance.sync().catch(() => {})
+      if (!mountedRef.current) return
+      resetTransientForms()
+      toast('Switched active semester', 'success')
+      skipNextAttendanceEventRef.current = true
+      window.dispatchEvent(new CustomEvent('attendance-changed'))
+      window.dispatchEvent(new CustomEvent('chapters-changed'))
+      await load()
+    } catch {
+      toast('Failed to switch semester', 'error')
+    } finally {
+      if (mountedRef.current) {
+        setSwitchingSemester(false)
+      }
+    }
   }
 
   const toggleWorkingDay = (day: DayOfWeek) => {
@@ -93,55 +321,119 @@ export default function SettingsPage() {
         ? f.workingDays.filter((d) => d !== day)
         : [...f.workingDays, day],
     }))
+    if (semError) setSemError('')
   }
 
   const openAddHoliday = () => {
     setHolForm({ name: '', startDate: '', endDate: '', type: 'full_day' })
     setEditHolId(null)
+    setHolError('')
     setShowHolForm(true)
   }
 
   const openEditHoliday = (h: Holiday) => {
-    setHolForm({ name: h.name, startDate: h.start_date, endDate: h.end_date, type: h.type })
+    setHolForm({
+      name: h.name,
+      startDate: h.start_date,
+      endDate: h.end_date,
+      type: h.type,
+    })
     setEditHolId(h.id)
+    setHolError('')
     setShowHolForm(true)
   }
 
   const saveHoliday = async () => {
-    if (!holForm.name.trim() || !holForm.startDate) return
-    const payload = {
-      name: holForm.name,
-      startDate: holForm.startDate,
-      endDate: holForm.endDate || holForm.startDate,
-      type: holForm.type,
+    const trimmedName = holForm.name.trim()
+    if (!trimmedName) {
+      setHolError('Holiday name is required')
+      return
     }
-    if (editHolId !== null) {
-      await window.api.holidays.update(editHolId, payload)
-    } else {
-      await window.api.holidays.create(payload)
+    if (!holForm.startDate) {
+      setHolError('Start date is required')
+      return
     }
-    setShowHolForm(false)
-    load()
+    const endDate = holForm.endDate || holForm.startDate
+    if (endDate < holForm.startDate) {
+      setHolError('End date must be on or after start date')
+      return
+    }
+
+    setSavingHol(true)
+    setHolError('')
+    try {
+      const payload = {
+        name: trimmedName,
+        startDate: holForm.startDate,
+        endDate,
+        type: holForm.type,
+      }
+      if (editHolId !== null) {
+        await window.api.holidays.update(editHolId, payload)
+        toast('Holiday updated', 'success')
+      } else {
+        await window.api.holidays.create(payload)
+        toast('Holiday added', 'success')
+      }
+      if (!mountedRef.current) return
+      setShowHolForm(false)
+      setEditHolId(null)
+      skipNextAttendanceEventRef.current = true
+      window.dispatchEvent(new CustomEvent('attendance-changed'))
+      await load()
+    } catch (e) {
+      if (mountedRef.current) {
+        setHolError(e instanceof Error ? e.message : 'Failed to save holiday')
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSavingHol(false)
+      }
+    }
   }
 
-  const deleteHoliday = async (id: number, name: string) => {
-    if (!confirm(`Delete holiday "${name}"?`)) return
-    await window.api.holidays.delete(id)
-    load()
+  const confirmDeleteHoliday = async () => {
+    if (!deleteHolTarget) return
+    setDeletingHol(true)
+    try {
+      await window.api.holidays.delete(deleteHolTarget.id)
+      if (!mountedRef.current) return
+      if (editHolId === deleteHolTarget.id) {
+        setShowHolForm(false)
+        setEditHolId(null)
+        setHolError('')
+      }
+      toast(`Deleted "${deleteHolTarget.name}"`, 'success')
+      setDeleteHolTarget(null)
+      skipNextAttendanceEventRef.current = true
+      window.dispatchEvent(new CustomEvent('attendance-changed'))
+      await load()
+    } catch {
+      toast('Failed to delete holiday', 'error')
+    } finally {
+      if (mountedRef.current) {
+        setDeletingHol(false)
+      }
+    }
   }
 
   const handleExport = async () => {
-    const data = await window.api.data.export()
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `attendance-export-${new Date().toISOString().slice(0, 10)}.json`
-    a.click()
-    URL.revokeObjectURL(url)
+    try {
+      const data = await window.api.data.export()
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `attendance-export-${toLocalDateStr(new Date())}.json`
+      a.click()
+      URL.revokeObjectURL(url)
+      toast('Data exported', 'success')
+    } catch {
+      toast('Export failed', 'error')
+    }
   }
 
-  const handleImport = async () => {
+  const handlePickImportFile = () => {
     const input = document.createElement('input')
     input.type = 'file'
     input.accept = '.json'
@@ -150,48 +442,174 @@ export default function SettingsPage() {
       if (!file) return
       try {
         const text = await file.text()
-        const data = JSON.parse(text) as ExportData
-        if (!confirm('This will create a new semester from the imported data. Continue?')) return
-        await window.api.data.importTemplate(data)
-        alert('Import successful! Reload the app to see the new semester.')
+        const parsed: unknown = JSON.parse(text)
+        if (!isValidImportObject(parsed)) {
+          toast('Invalid semester JSON format', 'error')
+          return
+        }
+        setPendingImportData(parsed)
       } catch {
-        alert('Import failed. Please check the file format.')
+        toast('Could not parse JSON file', 'error')
       }
     }
     input.click()
   }
 
-  if (loading) return <div className="flex items-center justify-center h-full text-sm text-[#9b9b9b]">Loading…</div>
+  const confirmImport = async () => {
+    if (!pendingImportData) return
+    setImporting(true)
+    try {
+      await window.api.data.importTemplate(pendingImportData)
+      clearUndoHistory()
+      if (!mountedRef.current) return
+      resetTransientForms()
+      toast('Semester imported and activated!', 'success')
+      skipNextAttendanceEventRef.current = true
+      window.dispatchEvent(new CustomEvent('attendance-changed'))
+      window.dispatchEvent(new CustomEvent('chapters-changed'))
+      await load()
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Import failed', 'error')
+    } finally {
+      if (mountedRef.current) {
+        setImporting(false)
+      }
+    }
+  }
+
+  const confirmRestoreBackup = async () => {
+    if (!restoreTarget) return
+    setRestoring(true)
+    try {
+      await window.api.backups.restore(restoreTarget.name)
+      clearUndoHistory()
+      if (!mountedRef.current) return
+      resetTransientForms()
+      toast(`Restored backup "${restoreTarget.name}"`, 'success')
+      setRestoreTarget(null)
+      skipNextAttendanceEventRef.current = true
+      window.dispatchEvent(new CustomEvent('attendance-changed'))
+      window.dispatchEvent(new CustomEvent('chapters-changed'))
+      await load()
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Failed to restore backup', 'error')
+    } finally {
+      if (mountedRef.current) {
+        setRestoring(false)
+      }
+    }
+  }
+
+  const handleOpenBackupFolder = async () => {
+    try {
+      await window.api.backups.openFolder()
+    } catch {
+      toast('Failed to open backups folder', 'error')
+    }
+  }
+
+  const toggleTheme = async (next: 'light' | 'dark') => {
+    setTheme(next)
+    try {
+      await window.api.settings.setTheme(next)
+      window.dispatchEvent(new CustomEvent('theme-changed', { detail: next }))
+    } catch {
+      toast('Failed to save theme', 'error')
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center h-full text-sm text-slate-500 dark:text-slate-400">
+        Loading…
+      </div>
+    )
+  }
 
   return (
     <div className="p-6 max-w-2xl mx-auto">
-      <h1 className="text-xl font-semibold text-[#1a1a1a] dark:text-[#e5e5e5] mb-6">Settings</h1>
+      <div className="mb-6">
+        <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+          Settings
+        </h1>
+        <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+          Manage semesters, holidays, backups, and appearance
+        </p>
+      </div>
 
-      {/* ── Semester ── */}
-      <Section title="Semester">
+      {/* Semesters: Switcher + New Semester */}
+      <Section
+        title="Semesters"
+        action={
+          <button
+            type="button"
+            onClick={() => setNewSemModalOpen(true)}
+            className="btn-primary text-xs"
+          >
+            <IconPlusCircle size={14} />
+            New Semester
+          </button>
+        }
+      >
+        <Row label="Active semester">
+          {allSemesters.length > 1 ? (
+            <select
+              aria-label="Active semester"
+              disabled={switchingSemester}
+              value={semester?.id ?? ''}
+              onChange={(e) => void handleSwitchSemester(Number(e.target.value))}
+              className="border border-slate-200 dark:border-white/[0.1] rounded-lg px-2.5 py-1.5 text-xs
+                         bg-white dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100 disabled:opacity-50"
+            >
+              {allSemesters.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.start_date} → {s.end_date})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+              {semester?.name ?? 'None'}
+            </span>
+          )}
+        </Row>
+        <Row label="Stored semesters">
+          <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            {allSemesters.length} semester{allSemesters.length !== 1 ? 's' : ''} saved
+          </span>
+        </Row>
+      </Section>
+
+      {/* Semester details */}
+      <Section title="Semester Configuration">
         {!editSem ? (
           <>
             <Row label="Semester name">
-              <span className="text-sm text-[#1a1a1a] dark:text-[#e5e5e5]">{semester?.name}</span>
+              <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                {semester?.name}
+              </span>
             </Row>
             <Row label="Date range">
-              <span className="text-sm text-[#1a1a1a] dark:text-[#e5e5e5] tabular-nums">
+              <span className="text-sm text-slate-900 dark:text-slate-100 tabular-nums">
                 {semester?.start_date} → {semester?.end_date}
               </span>
             </Row>
             <Row label="Requirement">
-              <span className="text-sm text-[#1a1a1a] dark:text-[#e5e5e5]">{semester?.requirement}%</span>
+              <span className="text-sm text-slate-900 dark:text-slate-100 tabular-nums">
+                {semester?.requirement}%
+              </span>
             </Row>
             <Row label="Working days">
-              <span className="text-sm text-[#1a1a1a] dark:text-[#e5e5e5]">
+              <span className="text-sm text-slate-900 dark:text-slate-100">
                 {(Array.isArray(semester?.working_days)
                   ? semester?.working_days
-                  : JSON.parse(semester?.working_days as unknown as string ?? '[]')
+                  : JSON.parse((semester?.working_days as unknown as string) ?? '[]')
                 ).join(', ')}
               </span>
             </Row>
             <div className="px-4 py-3">
-              <button onClick={() => setEditSem(true)} className="btn-secondary text-sm">
+              <button type="button" onClick={openEditSemester} className="btn-secondary text-xs">
+                <IconPencil size={13} />
                 Edit semester
               </button>
             </div>
@@ -199,118 +617,242 @@ export default function SettingsPage() {
         ) : (
           <div className="p-4 space-y-4">
             <div>
-              <label className="block text-xs font-medium text-[#6b6b6b] mb-1.5">Semester name</label>
+              <label
+                htmlFor="edit-sem-name"
+                className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+              >
+                Semester name
+              </label>
               <input
+                id="edit-sem-name"
                 type="text"
                 value={semForm.semesterName}
-                onChange={(e) => setSemForm({ ...semForm, semesterName: e.target.value })}
-                className="w-full border border-[#e9e9e7] dark:border-[#333] rounded-lg px-3 py-2 text-sm
-                           focus:border-[#2563eb] outline-none bg-white dark:bg-[#191919] dark:text-[#e5e5e5]"
+                onChange={(e) => {
+                  setSemForm({ ...semForm, semesterName: e.target.value })
+                  if (semError) setSemError('')
+                }}
+                className="w-full border border-slate-200 dark:border-white/[0.1] rounded-lg px-3 py-2 text-sm
+                           bg-white dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100"
               />
             </div>
+
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-[#6b6b6b] mb-1.5">Start date</label>
-                <input type="date" value={semForm.startDate}
-                  onChange={(e) => setSemForm({ ...semForm, startDate: e.target.value })}
-                  className="w-full border border-[#e9e9e7] dark:border-[#333] rounded-lg px-3 py-2 text-sm
-                             focus:border-[#2563eb] outline-none bg-white dark:bg-[#191919] dark:text-[#e5e5e5]"
+                <label
+                  htmlFor="edit-sem-start"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+                >
+                  Start date
+                </label>
+                <input
+                  id="edit-sem-start"
+                  type="date"
+                  value={semForm.startDate}
+                  onChange={(e) => {
+                    setSemForm({ ...semForm, startDate: e.target.value })
+                    if (semError) setSemError('')
+                  }}
+                  className="w-full border border-slate-200 dark:border-white/[0.1] rounded-lg px-3 py-2 text-sm
+                             bg-white dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100 dark:[color-scheme:dark]"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#6b6b6b] mb-1.5">End date</label>
-                <input type="date" value={semForm.endDate}
-                  onChange={(e) => setSemForm({ ...semForm, endDate: e.target.value })}
-                  className="w-full border border-[#e9e9e7] dark:border-[#333] rounded-lg px-3 py-2 text-sm
-                             focus:border-[#2563eb] outline-none bg-white dark:bg-[#191919] dark:text-[#e5e5e5]"
+                <label
+                  htmlFor="edit-sem-end"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+                >
+                  End date
+                </label>
+                <input
+                  id="edit-sem-end"
+                  type="date"
+                  value={semForm.endDate}
+                  onChange={(e) => {
+                    setSemForm({ ...semForm, endDate: e.target.value })
+                    if (semError) setSemError('')
+                  }}
+                  className="w-full border border-slate-200 dark:border-white/[0.1] rounded-lg px-3 py-2 text-sm
+                             bg-white dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100 dark:[color-scheme:dark]"
                 />
               </div>
             </div>
+
             <div>
-              <label className="block text-xs font-medium text-[#6b6b6b] mb-1.5">Requirement (%)</label>
+              <label
+                htmlFor="edit-sem-req"
+                className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+              >
+                Requirement (%)
+              </label>
               <input
-                type="number" min={1} max={100}
+                id="edit-sem-req"
+                type="number"
+                min={1}
+                max={100}
                 value={semForm.requirement}
-                onChange={(e) => setSemForm({ ...semForm, requirement: Number(e.target.value) })}
-                className="w-24 border border-[#e9e9e7] dark:border-[#333] rounded-lg px-3 py-2 text-sm
-                           focus:border-[#2563eb] outline-none bg-white dark:bg-[#191919] dark:text-[#e5e5e5] text-center"
+                onChange={(e) => {
+                  setSemForm({ ...semForm, requirement: e.target.value })
+                  if (semError) setSemError('')
+                }}
+                className="w-24 border border-slate-200 dark:border-white/[0.1] rounded-lg px-3 py-2 text-sm
+                           bg-white dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100 text-center tabular-nums"
               />
             </div>
+
             <div>
-              <label className="block text-xs font-medium text-[#6b6b6b] mb-2">Working days</label>
-              <div className="flex gap-1.5">
-                {ALL_DAYS.map((day) => (
-                  <button
-                    key={day}
-                    onClick={() => toggleWorkingDay(day)}
-                    className={`flex-1 py-2 rounded text-xs font-medium transition-colors ` +
-                      (semForm.workingDays.includes(day)
-                        ? 'bg-[#2563eb] text-white'
-                        : 'bg-[#f7f7f5] dark:bg-[#2a2a2a] text-[#6b6b6b] border border-[#e9e9e7] dark:border-[#333]')}
-                  >
-                    {day}
-                  </button>
-                ))}
+              <label
+                id="edit-sem-working-days-label"
+                className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-2"
+              >
+                Working days
+              </label>
+              <div
+                className="grid grid-cols-7 gap-1.5"
+                role="group"
+                aria-labelledby="edit-sem-working-days-label"
+              >
+                {ALL_DAYS.map((day) => {
+                  const active = semForm.workingDays.includes(day)
+                  return (
+                    <button
+                      type="button"
+                      key={day}
+                      aria-pressed={active}
+                      onClick={() => toggleWorkingDay(day)}
+                      className={`py-2 rounded-lg text-xs font-medium transition-colors ` +
+                        (active
+                          ? 'bg-[#4f46e5] dark:bg-[#6366f1] text-white'
+                          : 'bg-slate-100 dark:bg-[#1a1f2e] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-white/[0.08]')}
+                    >
+                      {day}
+                    </button>
+                  )
+                })}
               </div>
             </div>
+
+            {semError && (
+              <p className="text-xs font-medium text-red-600 dark:text-red-400">{semError}</p>
+            )}
+
             <div className="flex gap-2">
-              <button onClick={saveSemester} className="btn-primary text-sm">Save</button>
-              <button onClick={() => setEditSem(false)} className="btn-secondary text-sm">Cancel</button>
+              <button
+                type="button"
+                disabled={savingSem}
+                onClick={() => void saveSemester()}
+                className="btn-primary text-xs"
+              >
+                {savingSem ? 'Saving…' : 'Save changes'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditSem(false)
+                  setSemError('')
+                }}
+                className="btn-secondary text-xs"
+              >
+                Cancel
+              </button>
             </div>
           </div>
         )}
       </Section>
 
-      {/* ── Holiday Manager ── */}
-      <div className="mb-8">
+      {/* Holiday Manager */}
+      <div className="mb-7">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-xs font-medium text-[#9b9b9b] uppercase tracking-wide">Holidays</h2>
-          <button onClick={openAddHoliday} className="btn-primary text-xs">+ Add holiday</button>
+          <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+            Holidays
+          </h2>
+          <button type="button" onClick={openAddHoliday} className="btn-primary text-xs">
+            <IconPlus size={14} />
+            Add holiday
+          </button>
         </div>
 
         {showHolForm && (
-          <div className="border border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg p-4 mb-3 bg-[#fafafa] dark:bg-[#252525]">
+          <div className="card mb-3 bg-slate-50/70 dark:bg-[#13161f]">
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-medium text-[#6b6b6b] mb-1.5">Holiday name</label>
+                <label
+                  htmlFor="holiday-name-input"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+                >
+                  Holiday name
+                </label>
                 <input
+                  id="holiday-name-input"
                   type="text"
                   placeholder="e.g. Diwali"
                   value={holForm.name}
-                  onChange={(e) => setHolForm({ ...holForm, name: e.target.value })}
-                  className="w-full border border-[#e9e9e7] dark:border-[#333] rounded-lg px-3 py-2 text-sm
-                             focus:border-[#2563eb] outline-none bg-white dark:bg-[#191919] dark:text-[#e5e5e5]"
+                  onChange={(e) => {
+                    setHolForm({ ...holForm, name: e.target.value })
+                    if (holError) setHolError('')
+                  }}
+                  className="w-full border border-slate-200 dark:border-white/[0.1] rounded-lg px-3 py-2 text-sm
+                             bg-white dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100"
                   autoFocus
                 />
               </div>
               <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-[#6b6b6b] mb-1.5">Start date</label>
-                  <input type="date" value={holForm.startDate}
-                    onChange={(e) => setHolForm({
-                      ...holForm,
-                      startDate: e.target.value,
-                      endDate: holForm.endDate || e.target.value,
-                    })}
-                    className="w-full border border-[#e9e9e7] dark:border-[#333] rounded-lg px-2 py-2 text-xs
-                               focus:border-[#2563eb] outline-none bg-white dark:bg-[#191919] dark:text-[#e5e5e5]"
+                  <label
+                    htmlFor="holiday-start-input"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+                  >
+                    Start date
+                  </label>
+                  <input
+                    id="holiday-start-input"
+                    type="date"
+                    value={holForm.startDate}
+                    onChange={(e) => {
+                      setHolForm({
+                        ...holForm,
+                        startDate: e.target.value,
+                        endDate: holForm.endDate || e.target.value,
+                      })
+                      if (holError) setHolError('')
+                    }}
+                    className="w-full border border-slate-200 dark:border-white/[0.1] rounded-lg px-2 py-2 text-xs
+                               bg-white dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100 dark:[color-scheme:dark]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#6b6b6b] mb-1.5">End date</label>
-                  <input type="date" value={holForm.endDate}
-                    onChange={(e) => setHolForm({ ...holForm, endDate: e.target.value })}
-                    className="w-full border border-[#e9e9e7] dark:border-[#333] rounded-lg px-2 py-2 text-xs
-                               focus:border-[#2563eb] outline-none bg-white dark:bg-[#191919] dark:text-[#e5e5e5]"
+                  <label
+                    htmlFor="holiday-end-input"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+                  >
+                    End date
+                  </label>
+                  <input
+                    id="holiday-end-input"
+                    type="date"
+                    value={holForm.endDate}
+                    onChange={(e) => {
+                      setHolForm({ ...holForm, endDate: e.target.value })
+                      if (holError) setHolError('')
+                    }}
+                    className="w-full border border-slate-200 dark:border-white/[0.1] rounded-lg px-2 py-2 text-xs
+                               bg-white dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100 dark:[color-scheme:dark]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#6b6b6b] mb-1.5">Type</label>
+                  <label
+                    htmlFor="holiday-type-select"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+                  >
+                    Type
+                  </label>
                   <select
+                    id="holiday-type-select"
                     value={holForm.type}
-                    onChange={(e) => setHolForm({ ...holForm, type: e.target.value as Holiday['type'] })}
-                    className="w-full border border-[#e9e9e7] dark:border-[#333] rounded-lg px-2 py-2 text-xs
-                               focus:border-[#2563eb] outline-none bg-white dark:bg-[#191919] dark:text-[#e5e5e5]"
+                    onChange={(e) =>
+                      setHolForm({ ...holForm, type: e.target.value as Holiday['type'] })
+                    }
+                    className="w-full border border-slate-200 dark:border-white/[0.1] rounded-lg px-2 py-2 text-xs
+                               bg-white dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100"
                   >
                     <option value="full_day">Full day</option>
                     <option value="range">Range</option>
@@ -318,74 +860,209 @@ export default function SettingsPage() {
                   </select>
                 </div>
               </div>
+              {holError && (
+                <p className="text-xs font-medium text-red-600 dark:text-red-400">{holError}</p>
+              )}
               <div className="flex gap-2">
-                <button onClick={saveHoliday} className="btn-primary text-sm">
-                  {editHolId ? 'Save' : 'Add'}
+                <button
+                  type="button"
+                  disabled={savingHol}
+                  onClick={() => void saveHoliday()}
+                  className="btn-primary text-xs"
+                >
+                  {savingHol ? 'Saving…' : editHolId !== null ? 'Save' : 'Add'}
                 </button>
-                <button onClick={() => setShowHolForm(false)} className="btn-secondary text-sm">Cancel</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowHolForm(false)
+                    setEditHolId(null)
+                    setHolError('')
+                  }}
+                  className="btn-secondary text-xs"
+                >
+                  Cancel
+                </button>
               </div>
             </div>
           </div>
         )}
 
-        <div className="border border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg overflow-hidden">
+        <div className="card p-0 overflow-hidden">
           {holidays.length === 0 ? (
-            <div className="px-4 py-6 text-center text-sm text-[#9b9b9b]">No holidays added.</div>
+            <div className="px-4 py-6 text-center text-sm text-slate-500 dark:text-slate-400">
+              No holidays added.
+            </div>
           ) : (
             holidays.map((h) => (
               <div
                 key={h.id}
-                className="flex items-center gap-3 px-4 py-3 border-b border-[#f0f0ee] dark:border-[#2a2a2a] last:border-0"
+                className="flex items-center gap-3 px-4 py-3 border-b border-slate-100 dark:border-white/[0.06] last:border-0"
               >
                 <div className="flex-1 min-w-0">
-                  <div className="text-sm font-medium text-[#1a1a1a] dark:text-[#e5e5e5]">{h.name}</div>
-                  <div className="text-xs text-[#9b9b9b]">
+                  <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                    {h.name}
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                     {h.start_date === h.end_date ? h.start_date : `${h.start_date} → ${h.end_date}`}
-                    {' · '}{h.type.replace('_', ' ')}
+                    {' · '}
+                    {h.type.replace('_', ' ')}
                   </div>
                 </div>
                 <button
+                  type="button"
                   onClick={() => openEditHoliday(h)}
-                  className="text-xs text-[#6b6b6b] hover:text-[#1a1a1a] dark:hover:text-[#e5e5e5] px-2 py-1"
-                >Edit</button>
+                  title="Edit holiday"
+                  aria-label={`Edit holiday ${h.name}`}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#1a1f2e] transition-colors"
+                >
+                  <IconPencil size={14} />
+                </button>
                 <button
-                  onClick={() => deleteHoliday(h.id, h.name)}
-                  className="text-xs text-[#dc2626] hover:opacity-80 px-2 py-1"
-                >Delete</button>
+                  type="button"
+                  onClick={() => setDeleteHolTarget(h)}
+                  title="Delete holiday"
+                  aria-label={`Delete holiday ${h.name}`}
+                  className="p-1.5 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors"
+                >
+                  <IconTrash size={14} />
+                </button>
               </div>
             ))
           )}
         </div>
       </div>
 
-      {/* ── Import / Export ── */}
+      {/* Appearance & App */}
+      <Section title="Appearance">
+        <Row label="Theme">
+          <div
+            className="inline-flex rounded-lg overflow-hidden border border-slate-200 dark:border-white/[0.1]"
+            role="group"
+            aria-label="Theme"
+          >
+            {(['light', 'dark'] as const).map((t) => (
+              <button
+                type="button"
+                key={t}
+                aria-pressed={theme === t}
+                onClick={() => void toggleTheme(t)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium transition-colors ${
+                  theme === t
+                    ? 'bg-[#4f46e5] dark:bg-[#6366f1] text-white'
+                    : 'bg-white dark:bg-[#0b0d12] text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-[#1a1f2e]'
+                }`}
+              >
+                {t === 'light' ? <IconSun size={13} /> : <IconMoon size={13} />}
+                {t === 'light' ? 'Light' : 'Dark'}
+              </button>
+            ))}
+          </div>
+        </Row>
+        {appVersion && (
+          <Row label="App version">
+            <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+              v{appVersion}
+            </span>
+          </Row>
+        )}
+      </Section>
+
+      {/* Import / Export */}
       <Section title="Data">
-        <Row label="Export all data as JSON">
-          <button onClick={handleExport} className="btn-secondary text-xs">Export</button>
+        <Row label="Export active semester data as JSON">
+          <button type="button" onClick={() => void handleExport()} className="btn-secondary text-xs">
+            <IconDownload size={13} />
+            Export
+          </button>
         </Row>
         <Row label="Import semester template from JSON">
-          <button onClick={handleImport} className="btn-secondary text-xs">Import</button>
+          <button type="button" onClick={handlePickImportFile} className="btn-secondary text-xs">
+            <IconUpload size={13} />
+            Import
+          </button>
         </Row>
       </Section>
 
-      {/* ── Backups ── */}
+      {/* Backups */}
       <Section title="Backups">
         <Row label={`${backups.length} backup${backups.length !== 1 ? 's' : ''} stored`}>
-          <button onClick={() => window.api.backups.openFolder()} className="btn-secondary text-xs">
+          <button
+            type="button"
+            onClick={() => void handleOpenBackupFolder()}
+            className="btn-secondary text-xs"
+          >
+            <IconFolderOpen size={13} />
             Open folder
           </button>
         </Row>
-        {backups.slice(0, 5).map((b) => (
-          <Row key={b} label={b}>
-            <span className="text-xs text-[#9b9b9b]">Local</span>
+        {backups.map((b) => (
+          <Row key={b.name} label={b.name}>
+            <div className="flex items-center gap-3">
+              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {new Date(b.mtimeMs).toLocaleString('en-IN', {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}{' '}
+                · {formatBytes(b.sizeBytes)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setRestoreTarget(b)}
+                className="btn-secondary text-xs py-1 px-2.5"
+              >
+                <IconRotateCcw size={12} />
+                Restore
+              </button>
+            </div>
           </Row>
         ))}
-        {backups.length > 5 && (
-          <div className="px-4 py-2 text-xs text-[#9b9b9b]">
-            +{backups.length - 5} more…
-          </div>
-        )}
       </Section>
+
+      <NewSemesterModal
+        open={newSemModalOpen}
+        onClose={() => setNewSemModalOpen(false)}
+        onCreated={() => {
+          resetTransientForms()
+          skipNextAttendanceEventRef.current = true
+          void load()
+        }}
+      />
+
+      <ConfirmModal
+        open={!!deleteHolTarget}
+        title="Delete holiday?"
+        message={`Delete holiday "${deleteHolTarget?.name ?? ''}"?`}
+        confirmLabel="Delete"
+        variant="danger"
+        loading={deletingHol}
+        onConfirm={() => void confirmDeleteHoliday()}
+        onCancel={() => setDeleteHolTarget(null)}
+      />
+
+      <ConfirmModal
+        open={!!pendingImportData}
+        title="Import semester template?"
+        message={`Import "${pendingImportData?.semester.name ?? ''}" as the new active semester? Your existing semester will be preserved in history.`}
+        confirmLabel="Import & Activate"
+        variant="primary"
+        loading={importing}
+        onConfirm={() => void confirmImport()}
+        onCancel={() => setPendingImportData(null)}
+      />
+
+      <ConfirmModal
+        open={!!restoreTarget}
+        title="Restore database backup?"
+        message={`Restore "${restoreTarget?.name ?? ''}"? This replaces the current database with the selected backup snapshot.`}
+        confirmLabel="Restore backup"
+        variant="danger"
+        loading={restoring}
+        onConfirm={() => void confirmRestoreBackup()}
+        onCancel={() => setRestoreTarget(null)}
+      />
     </div>
   )
 }

@@ -1,24 +1,9 @@
-import React, { useEffect, useState, useCallback } from 'react'
-import type { AttendanceRecord, AttendanceStatus } from '../../shared/types'
+import React, { useEffect, useState, useCallback, useRef } from 'react'
+import { parseLocalDate, toLocalDateStr } from '../../shared/dateUtils'
+import type { AttendanceStatus, DayAttendanceSlot } from '../../shared/types'
 import { performAction } from '../utils/undoRedo'
-
-function toDateStr(d: Date) {
-  return d.toISOString().slice(0, 10)
-}
-
-const STATUS_LABELS: Record<AttendanceStatus, string> = {
-  present: 'Present',
-  absent: 'Absent',
-  cancelled: 'Cancelled',
-  holiday: 'Holiday',
-}
-
-const STATUS_COLORS: Record<AttendanceStatus, string> = {
-  present: 'bg-[#dcfce7] text-[#16a34a]',
-  absent: 'bg-[#fee2e2] text-[#dc2626]',
-  cancelled: 'bg-[#f7f7f5] text-[#9b9b9b]',
-  holiday: 'bg-[#f7f7f5] text-[#9b9b9b]',
-}
+import { toast } from '../components/Toast'
+import { IconCheck, IconX, IconBan, IconCalendar } from '../components/Icons'
 
 function fmt12(hhmm: string) {
   const [h, m] = hhmm.split(':').map(Number)
@@ -27,97 +12,184 @@ function fmt12(hhmm: string) {
 }
 
 function formatDate(dateStr: string) {
-  const d = new Date(dateStr + 'T00:00:00')
-  return d.toLocaleDateString('en-IN', { weekday: 'long', month: 'long', day: 'numeric' })
+  return parseLocalDate(dateStr).toLocaleDateString('en-IN', {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+  })
 }
 
+function getNowMinutes(d: Date): number {
+  return d.getHours() * 60 + d.getMinutes()
+}
+
+const SEGMENT_BUTTONS: {
+  status: 'present' | 'absent' | 'cancelled'
+  label: string
+  activeClass: string
+}[] = [
+  {
+    status: 'present',
+    label: 'Present',
+    activeClass:
+      'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300',
+  },
+  {
+    status: 'absent',
+    label: 'Absent',
+    activeClass: 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300',
+  },
+  {
+    status: 'cancelled',
+    label: 'Cancelled',
+    activeClass:
+      'bg-slate-200 text-slate-800 dark:bg-[#22283a] dark:text-slate-100',
+  },
+]
+
 export default function Today() {
-  const today = toDateStr(new Date())
-  const [records, setRecords] = useState<AttendanceRecord[]>([])
+  const [today, setToday] = useState(() => toLocalDateStr(new Date()))
+  const [nowMinutes, setNowMinutes] = useState(() => getNowMinutes(new Date()))
+  const [records, setRecords] = useState<DayAttendanceSlot[]>([])
   const [isHoliday, setIsHoliday] = useState(false)
   const [loading, setLoading] = useState(true)
   const [marking, setMarking] = useState(false)
+  const todayRef = useRef(today)
 
-  const now = new Date()
-  const nowMinutes = now.getHours() * 60 + now.getMinutes()
-
-  const load = useCallback(async () => {
-    const [recs, holiday] = await Promise.all([
-      window.api.attendance.getByDate(today),
-      window.api.holidays.isHoliday(today),
-    ])
-    setRecords(recs)
-    setIsHoliday(holiday)
-    setLoading(false)
-  }, [today])
-
-  useEffect(() => { load() }, [load])
+  const load = useCallback(async (dateToLoad = todayRef.current) => {
+    try {
+      const [recs, holiday] = await Promise.all([
+        window.api.attendance.getByDate(dateToLoad),
+        window.api.holidays.isHoliday(dateToLoad),
+      ])
+      setRecords(recs)
+      setIsHoliday(holiday)
+    } catch {
+      toast("Failed to load today's schedule", 'error')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
 
   useEffect(() => {
-    const onRefresh = () => load()
+    todayRef.current = today
+    void load(today)
+  }, [today, load])
+
+  useEffect(() => {
+    const onRefresh = () => {
+      void load(todayRef.current)
+    }
+    const tickClock = () => {
+      const now = new Date()
+      setNowMinutes(getNowMinutes(now))
+      const currentStr = toLocalDateStr(now)
+      if (currentStr !== todayRef.current) {
+        todayRef.current = currentStr
+        setToday(currentStr)
+      }
+    }
+
     window.addEventListener('attendance-changed', onRefresh)
-    return () => window.removeEventListener('attendance-changed', onRefresh)
+    window.addEventListener('focus', tickClock)
+    const timer = setInterval(tickClock, 30_000)
+
+    return () => {
+      window.removeEventListener('attendance-changed', onRefresh)
+      window.removeEventListener('focus', tickClock)
+      clearInterval(timer)
+    }
   }, [load])
 
-  const toggleStatus = async (rec: AttendanceRecord) => {
-    const next: AttendanceStatus = rec.status === 'present' ? 'absent' : 'present'
-    await performAction({
-      type: 'updateStatus',
-      slotId: rec.slot_id,
-      date: today,
-      oldStatus: rec.status,
-      newStatus: next
-    })
+  const setSlotStatus = async (
+    rec: DayAttendanceSlot,
+    nextStatus: AttendanceStatus | null
+  ) => {
+    try {
+      await performAction({
+        type: 'updateStatus',
+        slotId: rec.slot_id,
+        date: today,
+        oldStatus: rec.id !== null ? rec.status : null,
+        newStatus: nextStatus,
+      })
+    } catch {
+      // Error toast already shown by performAction
+    }
   }
 
-  const markAllAbsent = async () => {
+  const markDayBatch = async (targetStatus: 'present' | 'absent') => {
+    if (records.length === 0) return
     setMarking(true)
-    await window.api.attendance.markDay(today, 'absent')
-    await load()
-    setMarking(false)
+    try {
+      const items = records.map((r) => ({
+        slotId: r.slot_id,
+        oldStatus: r.id !== null ? r.status : null,
+        newStatus: targetStatus,
+      }))
+      await performAction({
+        type: 'markDay',
+        date: today,
+        items,
+      })
+      toast(
+        `Marked ${records.length} class${records.length !== 1 ? 'es' : ''} as ${targetStatus}`,
+        'success'
+      )
+    } catch {
+      // Error toast already shown by performAction
+    } finally {
+      setMarking(false)
+    }
   }
 
-  const markAllPresent = async () => {
-    setMarking(true)
-    await window.api.attendance.markDay(today, 'present')
-    await load()
-    setMarking(false)
-  }
-
-  const slotEndMinutes = (rec: AttendanceRecord) => {
+  const slotEndMinutes = (rec: DayAttendanceSlot) => {
     if (!rec.end_time) return 0
     const [h, m] = rec.end_time.split(':').map(Number)
     return h * 60 + m
   }
 
-  const completed = records.filter((r) => slotEndMinutes(r) <= nowMinutes)
-  const upcoming = records.filter((r) => slotEndMinutes(r) > nowMinutes)
+  const visibleRecords = isHoliday ? records.filter((r) => r.id !== null) : records
+  const completed = visibleRecords.filter((r) => slotEndMinutes(r) <= nowMinutes)
+  const upcoming = visibleRecords.filter((r) => slotEndMinutes(r) > nowMinutes)
 
   if (loading) {
-    return <div className="flex items-center justify-center h-full text-sm text-[#9b9b9b]">Loading…</div>
+    return (
+      <div className="flex items-center justify-center h-full text-sm text-slate-500 dark:text-slate-400">
+        Loading…
+      </div>
+    )
   }
 
   return (
     <div className="p-6 max-w-2xl mx-auto">
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex items-center justify-between gap-4 mb-6">
         <div>
-          <h1 className="text-xl font-semibold text-[#1a1a1a] dark:text-[#e5e5e5]">Today</h1>
-          <p className="text-sm text-[#9b9b9b] mt-0.5">{formatDate(today)}</p>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+            Today
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+            {formatDate(today)}
+          </p>
         </div>
-        {records.length > 0 && (
+        {!isHoliday && records.length > 0 && (
           <div className="flex gap-2">
             <button
-              onClick={markAllPresent}
+              type="button"
+              onClick={() => void markDayBatch('present')}
               disabled={marking}
               className="btn-secondary text-xs"
             >
+              <IconCheck size={14} />
               All Present
             </button>
             <button
-              onClick={markAllAbsent}
+              type="button"
+              onClick={() => void markDayBatch('absent')}
               disabled={marking}
               className="btn-danger text-xs"
             >
+              <IconX size={14} />
               All Absent
             </button>
           </div>
@@ -125,40 +197,45 @@ export default function Today() {
       </div>
 
       {isHoliday && (
-        <div className="bg-[#fef9c3] text-[#ca8a04] rounded-lg px-4 py-3 text-sm mb-5">
-          🏖 Today is a holiday. No attendance tracked.
+        <div className="flex items-center gap-2.5 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20 text-amber-800 dark:text-amber-300 rounded-xl px-4 py-3 text-sm mb-5">
+          <IconCalendar size={16} className="flex-shrink-0" />
+          <span>Today is a holiday. Attendance is not tracked automatically.</span>
         </div>
       )}
 
-      {!isHoliday && records.length === 0 && (
-        <div className="border border-dashed border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg p-8 text-center">
-          <p className="text-sm text-[#9b9b9b]">No classes scheduled today.</p>
+      {isHoliday && visibleRecords.length > 0 && (
+        <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+          Existing records found on this holiday (you can clear or update them below):
+        </p>
+      )}
+
+      {!isHoliday && visibleRecords.length === 0 && (
+        <div className="border border-dashed border-slate-200 dark:border-white/[0.1] rounded-xl p-8 text-center bg-white/50 dark:bg-[#13161f]/40">
+          <p className="text-sm text-slate-500 dark:text-slate-400">No classes scheduled today.</p>
         </div>
       )}
 
-      {/* Completed lectures */}
       {completed.length > 0 && (
         <div className="mb-6">
-          <h2 className="text-xs font-medium text-[#9b9b9b] uppercase tracking-wide mb-3">
-            Completed
+          <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-3">
+            Completed ({completed.length})
           </h2>
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             {completed.map((rec) => (
-              <LectureRow key={rec.id} rec={rec} onToggle={toggleStatus} />
+              <LectureRow key={rec.slot_id} rec={rec} onSetStatus={setSlotStatus} />
             ))}
           </div>
         </div>
       )}
 
-      {/* Upcoming lectures */}
       {upcoming.length > 0 && (
         <div>
-          <h2 className="text-xs font-medium text-[#9b9b9b] uppercase tracking-wide mb-3">
-            Upcoming
+          <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-3">
+            Upcoming ({upcoming.length})
           </h2>
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             {upcoming.map((rec) => (
-              <LectureRow key={rec.id} rec={rec} onToggle={toggleStatus} dimmed />
+              <LectureRow key={rec.slot_id} rec={rec} onSetStatus={setSlotStatus} dimmed />
             ))}
           </div>
         </div>
@@ -169,50 +246,65 @@ export default function Today() {
 
 function LectureRow({
   rec,
-  onToggle,
+  onSetStatus,
   dimmed = false,
 }: {
-  rec: AttendanceRecord
-  onToggle: (rec: AttendanceRecord) => void
+  rec: DayAttendanceSlot
+  onSetStatus: (rec: DayAttendanceSlot, next: AttendanceStatus | null) => Promise<void>
   dimmed?: boolean
 }) {
-  const canToggle = rec.status === 'present' || rec.status === 'absent'
+  const hasRecord = rec.id !== null && rec.status !== null
 
   return (
     <div
-      className={`flex items-center gap-3 border border-[#e9e9e7] dark:border-[#2a2a2a] rounded-lg px-4 py-3
-                  ${dimmed ? 'opacity-50' : ''}`}
+      className={`card px-4 py-3.5 flex flex-col sm:flex-row sm:items-center gap-3 ${
+        dimmed ? 'opacity-85' : ''
+      }`}
     >
-      {/* Time */}
-      <div className="text-xs text-[#9b9b9b] w-28 flex-shrink-0 tabular-nums">
-        {rec.start_time ? `${fmt12(rec.start_time)} – ${fmt12(rec.end_time!)}` : ''}
-      </div>
-
-      {/* Subject + type */}
       <div className="flex-1 min-w-0">
-        <div className="text-sm font-medium text-[#1a1a1a] dark:text-[#e5e5e5] truncate">
-          {rec.subject_name}
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+            {rec.subject_name}
+          </span>
+          {!hasRecord ? (
+            <span className="badge bg-slate-100 dark:bg-[#1a1f2e] text-slate-500 dark:text-slate-400 text-[10px] uppercase tracking-wider">
+              Unmarked
+            </span>
+          ) : rec.auto_marked === 1 ? (
+            <span className="badge-auto text-[10px] uppercase tracking-wider">AUTO</span>
+          ) : (
+            <span className="badge-manual text-[10px] uppercase tracking-wider">MANUAL</span>
+          )}
         </div>
-        <div className="text-xs text-[#9b9b9b]">{rec.slot_type}</div>
+        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+          {fmt12(rec.start_time)} – {fmt12(rec.end_time)} · {rec.slot_type}
+        </div>
       </div>
 
-      {/* Auto badge */}
-      {rec.auto_marked === 1 ? (
-        <span className="text-[10px] px-1.5 py-0.5 rounded-sm font-semibold uppercase tracking-wider bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">AUTO</span>
-      ) : (
-        <span className="text-[10px] px-1.5 py-0.5 rounded-sm font-semibold uppercase tracking-wider bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400">MANUAL</span>
-      )}
-
-      {/* Status toggle */}
-      <button
-        onClick={() => canToggle && onToggle(rec)}
-        disabled={!canToggle}
-        className={`px-3 py-1 rounded text-xs font-medium transition-colors min-w-[76px] text-center
-                    ${STATUS_COLORS[rec.status]}
-                    ${canToggle ? 'hover:opacity-80 cursor-pointer' : 'cursor-default'}`}
-      >
-        {STATUS_LABELS[rec.status]}
-      </button>
+      {/* 3-state segmented control (click active state again to clear back to unmarked) */}
+      <div className="flex items-center gap-1.5 flex-shrink-0">
+        <div className="inline-flex rounded-lg overflow-hidden border border-slate-200 dark:border-white/[0.1]">
+          {SEGMENT_BUTTONS.map(({ status, label, activeClass }) => {
+            const isSelected = hasRecord && rec.status === status
+            return (
+              <button
+                key={status}
+                type="button"
+                title={isSelected ? `Click to clear ${label.toLowerCase()}` : `Mark ${label.toLowerCase()}`}
+                onClick={() => void onSetStatus(rec, isSelected ? null : status)}
+                className={`px-2.5 py-1.5 text-xs font-medium transition-colors border-r last:border-r-0 border-slate-200 dark:border-white/[0.1] flex items-center gap-1 ${
+                  isSelected
+                    ? activeClass
+                    : 'bg-white dark:bg-[#0b0d12] text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-[#1a1f2e]'
+                }`}
+              >
+                {status === 'cancelled' && <IconBan size={11} />}
+                {label}
+              </button>
+            )
+          })}
+        </div>
+      </div>
     </div>
   )
 }
