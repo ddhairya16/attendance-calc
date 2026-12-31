@@ -32,17 +32,24 @@ const VALID_ENTRY_MODES = new Set(['auto', 'manual'])
 export function registerSubjectHandlers(): void {
   const db = () => getDb()
 
-  // Get all active (non-archived) subjects for active semester
-  ipcMain.handle('subjects:getAll', () => {
-    const semester = db()
-      .prepare(`SELECT id FROM semesters WHERE is_active = 1 AND is_archived = 0 ORDER BY id DESC LIMIT 1`)
-      .get() as { id: number } | undefined
+  // Get all active (non-archived) subjects for active semester (or specified semesterId)
+  ipcMain.handle('subjects:getAll', (_e, semesterId?: number) => {
+    let targetSemId: number
+    if (semesterId !== undefined && semesterId !== null) {
+      validatePositiveInt(semesterId, 'semester id')
+      targetSemId = semesterId
+    } else {
+      const semester = db()
+        .prepare(`SELECT id FROM semesters WHERE is_active = 1 AND is_archived = 0 ORDER BY id DESC LIMIT 1`)
+        .get() as { id: number } | undefined
 
-    if (!semester) return []
+      if (!semester) return []
+      targetSemId = semester.id
+    }
 
     return db()
       .prepare(`SELECT * FROM subjects WHERE semester_id = ? AND is_archived = 0 ORDER BY name`)
-      .all(semester.id) as Subject[]
+      .all(targetSemId) as Subject[]
   })
 
   // Get archived subjects for active semester
@@ -365,6 +372,11 @@ export function registerSubjectHandlers(): void {
           .prepare(`SELECT COUNT(*) as cnt FROM attendance_adjustments WHERE subject_id = ?`)
           .get(id) as { cnt: number }
       ).cnt
+      const noteCount = (
+        db().prepare(`SELECT COUNT(*) as cnt FROM notes WHERE subject_id = ?`).get(id) as {
+          cnt: number
+        }
+      ).cnt
 
       if (
         attendanceCount === 0 &&
@@ -373,7 +385,8 @@ export function registerSubjectHandlers(): void {
         assessmentCount === 0 &&
         eventCount === 0 &&
         taskCount === 0 &&
-        adjustmentCount === 0
+        adjustmentCount === 0 &&
+        noteCount === 0
       ) {
         const hardDelete = db().transaction(() => {
           db().prepare(`DELETE FROM timetable_slots WHERE subject_id = ?`).run(id)
@@ -595,6 +608,11 @@ export function registerSubjectHandlers(): void {
         .prepare(`SELECT COUNT(*) as cnt FROM attendance_adjustments WHERE subject_id = ?`)
         .get(id) as { cnt: number }
     ).cnt
+    const noteCount = (
+      db().prepare(`SELECT COUNT(*) as cnt FROM notes WHERE subject_id = ?`).get(id) as {
+        cnt: number
+      }
+    ).cnt
 
     return {
       slotCount,
@@ -605,6 +623,7 @@ export function registerSubjectHandlers(): void {
       eventCount,
       taskCount,
       adjustmentCount,
+      noteCount,
     }
   })
 
@@ -627,6 +646,8 @@ export function registerSubjectHandlers(): void {
     }
 
     const purgeTx = db().transaction(() => {
+      // Preserve historical notes by explicitly detaching subject and chapter links
+      db().prepare(`UPDATE notes SET subject_id = NULL, chapter_id = NULL WHERE subject_id = ?`).run(id)
       db().prepare(`DELETE FROM attendance_adjustment_audit WHERE subject_id = ?`).run(id)
       db().prepare(`DELETE FROM attendance_adjustments WHERE subject_id = ?`).run(id)
       db().prepare(`DELETE FROM tasks WHERE subject_id = ?`).run(id)

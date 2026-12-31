@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3'
 import { getDb, getSchemaVersion } from './database'
 import { GRADING_PRESETS } from '../../shared/gradeMath'
 
-export const CURRENT_SCHEMA_VERSION = 7
+export const CURRENT_SCHEMA_VERSION = 8
 
 export class IncompatibleDatabaseVersionError extends Error {
   readonly dbVersion: number
@@ -261,6 +261,40 @@ function createFreshV4Schema(db: Database.Database, nowIso: string): void {
       applied_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS notes (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      public_id   TEXT    NOT NULL UNIQUE,
+      title       TEXT    NOT NULL DEFAULT '',
+      content     TEXT    NOT NULL DEFAULT '',
+      semester_id INTEGER REFERENCES semesters(id) ON DELETE SET NULL,
+      subject_id  INTEGER REFERENCES subjects(id)  ON DELETE SET NULL,
+      chapter_id  INTEGER REFERENCES chapters(id)  ON DELETE SET NULL,
+      archived_at TEXT,
+      created_at  TEXT    NOT NULL,
+      updated_at  TEXT    NOT NULL
+    );
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+      title,
+      content,
+      content='notes',
+      content_rowid='id',
+      tokenize='unicode61 remove_diacritics 2'
+    );
+
+    CREATE TRIGGER IF NOT EXISTS trg_notes_ai AFTER INSERT ON notes BEGIN
+      INSERT INTO notes_fts(rowid, title, content) VALUES (new.id, new.title, new.content);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_notes_ad AFTER DELETE ON notes BEGIN
+      INSERT INTO notes_fts(notes_fts, rowid, title, content) VALUES ('delete', old.id, old.title, old.content);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_notes_au AFTER UPDATE OF title, content ON notes BEGIN
+      INSERT INTO notes_fts(notes_fts, rowid, title, content) VALUES ('delete', old.id, old.title, old.content);
+      INSERT INTO notes_fts(rowid, title, content) VALUES (new.id, new.title, new.content);
+    END;
+
     CREATE INDEX IF NOT EXISTS idx_subjects_semester     ON subjects(semester_id);
     CREATE INDEX IF NOT EXISTS idx_semesters_active      ON semesters(is_active);
     CREATE INDEX IF NOT EXISTS idx_holidays_dates        ON holidays(start_date, end_date);
@@ -287,6 +321,11 @@ function createFreshV4Schema(db: Database.Database, nowIso: string): void {
     CREATE INDEX IF NOT EXISTS idx_adjustments_sub_dates  ON attendance_adjustments(subject_id, start_date, end_date);
     CREATE INDEX IF NOT EXISTS idx_adjustment_audit_sem   ON attendance_adjustment_audit(semester_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_adjustment_audit_adj   ON attendance_adjustment_audit(adjustment_id);
+    CREATE INDEX IF NOT EXISTS idx_notes_semester_updated ON notes(semester_id, archived_at, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_notes_subject_updated  ON notes(subject_id, archived_at, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_notes_chapter_updated  ON notes(chapter_id, archived_at, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_notes_archived_updated ON notes(archived_at, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_notes_title            ON notes(title COLLATE NOCASE);
   `)
 
   seedDefaultGradingProfiles(db, nowIso)
@@ -301,8 +340,9 @@ function createFreshV4Schema(db: Database.Database, nowIso: string): void {
   insertMigration.run(5, 'tracking_controls_and_grade_locking', nowIso)
   insertMigration.run(6, 'academic_events_and_tasks', nowIso)
   insertMigration.run(7, 'condonation_adjustments_and_audit', nowIso)
+  insertMigration.run(8, 'notes_foundation', nowIso)
 
-  db.pragma('user_version = 7')
+  db.pragma('user_version = 8')
 }
 
 function applyMigrationV1(db: Database.Database, nowIso: string): void {
@@ -808,6 +848,63 @@ function applyMigrationV7(db: Database.Database, nowIso: string): void {
   db.pragma('user_version = 7')
 }
 
+function applyMigrationV8(db: Database.Database, nowIso: string): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS notes (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      public_id   TEXT    NOT NULL UNIQUE,
+      title       TEXT    NOT NULL DEFAULT '',
+      content     TEXT    NOT NULL DEFAULT '',
+      semester_id INTEGER REFERENCES semesters(id) ON DELETE SET NULL,
+      subject_id  INTEGER REFERENCES subjects(id)  ON DELETE SET NULL,
+      chapter_id  INTEGER REFERENCES chapters(id)  ON DELETE SET NULL,
+      archived_at TEXT,
+      created_at  TEXT    NOT NULL,
+      updated_at  TEXT    NOT NULL
+    );
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+      title,
+      content,
+      content='notes',
+      content_rowid='id',
+      tokenize='unicode61 remove_diacritics 2'
+    );
+
+    CREATE TRIGGER IF NOT EXISTS trg_notes_ai AFTER INSERT ON notes BEGIN
+      INSERT INTO notes_fts(rowid, title, content) VALUES (new.id, new.title, new.content);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_notes_ad AFTER DELETE ON notes BEGIN
+      INSERT INTO notes_fts(notes_fts, rowid, title, content) VALUES ('delete', old.id, old.title, old.content);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_notes_au AFTER UPDATE OF title, content ON notes BEGIN
+      INSERT INTO notes_fts(notes_fts, rowid, title, content) VALUES ('delete', old.id, old.title, old.content);
+      INSERT INTO notes_fts(rowid, title, content) VALUES (new.id, new.title, new.content);
+    END;
+
+    CREATE INDEX IF NOT EXISTS idx_notes_semester_updated ON notes(semester_id, archived_at, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_notes_subject_updated  ON notes(subject_id, archived_at, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_notes_chapter_updated  ON notes(chapter_id, archived_at, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_notes_archived_updated ON notes(archived_at, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_notes_title            ON notes(title COLLATE NOCASE);
+
+    INSERT INTO notes_fts(notes_fts) VALUES('rebuild');
+  `)
+
+  const fkIssues = db.pragma('foreign_key_check') as unknown[]
+  if (fkIssues.length > 0) {
+    throw new Error(`Foreign key check failed during migration v8: ${JSON.stringify(fkIssues)}`)
+  }
+
+  db.prepare(
+    `INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`
+  ).run(8, 'notes_foundation', nowIso)
+
+  db.pragma('user_version = 8')
+}
+
 export function runMigrationsOnDb(
   db: Database.Database,
   targetVersion: number = CURRENT_SCHEMA_VERSION
@@ -873,6 +970,10 @@ export function runMigrationsOnDb(
       }
       if (version < 7 && effectiveTarget >= 7) {
         applyMigrationV7(db, nowIso)
+        version = 7
+      }
+      if (version < 8 && effectiveTarget >= 8) {
+        applyMigrationV8(db, nowIso)
       }
     }
 

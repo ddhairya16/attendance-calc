@@ -17,6 +17,7 @@ import type {
   DayOfWeek,
   ExportData,
   Holiday,
+  Note,
   Subject,
   TimetableSlot,
 } from '../../shared/types'
@@ -36,6 +37,8 @@ function validateImportPayload(data: unknown): {
   slots: TimetableSlot[]
   holidays: Holiday[]
   chapters: Chapter[]
+  notes: Note[]
+  standaloneNotes: Note[]
 } {
   if (!data || typeof data !== 'object') {
     throw new Error('Invalid import payload')
@@ -193,6 +196,33 @@ function validateImportPayload(data: unknown): {
     }
   }
 
+  const validateNotesArray = (arr: unknown, label: string): Note[] => {
+    if (arr === undefined) return []
+    if (!Array.isArray(arr)) {
+      throw new Error(`Invalid ${label} list in import data`)
+    }
+    for (const n of arr) {
+      if (
+        !n ||
+        typeof n !== 'object' ||
+        typeof n.title !== 'string' ||
+        typeof n.content !== 'string' ||
+        (n.public_id !== undefined && n.public_id !== null && typeof n.public_id !== 'string') ||
+        (n.subject_id !== undefined && n.subject_id !== null && (typeof n.subject_id !== 'number' || !Number.isFinite(n.subject_id))) ||
+        (n.chapter_id !== undefined && n.chapter_id !== null && (typeof n.chapter_id !== 'number' || !Number.isFinite(n.chapter_id))) ||
+        (n.archived_at !== undefined && n.archived_at !== null && typeof n.archived_at !== 'string') ||
+        (n.created_at !== undefined && typeof n.created_at !== 'string') ||
+        (n.updated_at !== undefined && typeof n.updated_at !== 'string')
+      ) {
+        throw new Error(`Invalid note entry in ${label} import data`)
+      }
+    }
+    return arr as Note[]
+  }
+
+  const notes = validateNotesArray(raw.notes, 'notes')
+  const standaloneNotes = validateNotesArray(raw.standaloneNotes, 'standaloneNotes')
+
   return {
     semesterName,
     startDate,
@@ -203,6 +233,8 @@ function validateImportPayload(data: unknown): {
     slots: raw.slots,
     holidays,
     chapters,
+    notes,
+    standaloneNotes,
   }
 }
 
@@ -332,6 +364,25 @@ export function registerMiscHandlers(): void {
       )
       .all(targetSemId) as AttendanceAdjustment[]
 
+    const notes = db()
+      .prepare(
+        `SELECT * FROM notes
+         WHERE semester_id = ?
+         ORDER BY updated_at DESC, id ASC`
+      )
+      .all(targetSemId) as Note[]
+
+    const standaloneNotes =
+      semesterId === undefined || semesterId === null
+        ? (db()
+            .prepare(
+              `SELECT * FROM notes
+               WHERE semester_id IS NULL
+               ORDER BY updated_at DESC, id ASC`
+            )
+            .all() as Note[])
+        : undefined
+
     const exportData: ExportData = {
       version: '1.0.0',
       exportedAt: new Date().toISOString(),
@@ -346,6 +397,8 @@ export function registerMiscHandlers(): void {
       events,
       tasks,
       adjustments,
+      notes,
+      ...(standaloneNotes !== undefined ? { standaloneNotes } : {}),
     }
 
     return exportData
@@ -437,6 +490,7 @@ export function registerMiscHandlers(): void {
          VALUES (?, ?, ?, ?, ?)`
       )
       const nextSortBySubject = new Map<number, number>()
+      const chapterIdMap = new Map<number, number>()
 
       for (const chapter of valid.chapters) {
         const newSubjectId = subjectIdMap.get(chapter.subject_id)
@@ -455,7 +509,80 @@ export function registerMiscHandlers(): void {
               ? chapter.updated_at
               : new Date().toISOString()
 
-        insertChapter.run(newSubjectId, chapter.name.trim(), rating, sortOrder, updatedAt)
+        const chRes = insertChapter.run(newSubjectId, chapter.name.trim(), rating, sortOrder, updatedAt)
+        if (typeof chapter.id === 'number' && Number.isFinite(chapter.id)) {
+          chapterIdMap.set(chapter.id, Number(chRes.lastInsertRowid))
+        }
+      }
+
+      const nowIso = new Date().toISOString()
+      const hasPublicIdStmt = db().prepare(`SELECT 1 FROM notes WHERE public_id = ?`)
+      const insertNote = db().prepare(
+        `INSERT INTO notes (
+           public_id, title, content, semester_id, subject_id, chapter_id,
+           archived_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+
+      const resolveImportedPublicId = (rawPublicId: unknown): string => {
+        if (typeof rawPublicId === 'string' && rawPublicId.trim()) {
+          const candidate = rawPublicId.trim()
+          if (!hasPublicIdStmt.get(candidate)) return candidate
+        }
+        return randomUUID()
+      }
+
+      for (const note of valid.notes) {
+        const remappedSubjectId =
+          typeof note.subject_id === 'number' ? (subjectIdMap.get(note.subject_id) ?? null) : null
+        const remappedChapterId =
+          remappedSubjectId !== null && typeof note.chapter_id === 'number'
+            ? (chapterIdMap.get(note.chapter_id) ?? null)
+            : null
+        const createdAt =
+          typeof note.created_at === 'string' && note.created_at ? note.created_at : nowIso
+        const updatedAt =
+          typeof note.updated_at === 'string' && note.updated_at ? note.updated_at : createdAt
+        const archivedAt =
+          typeof note.archived_at === 'string' && note.archived_at ? note.archived_at : null
+
+        insertNote.run(
+          resolveImportedPublicId(note.public_id),
+          note.title.trim(),
+          note.content,
+          newSemesterId,
+          remappedSubjectId,
+          remappedChapterId,
+          archivedAt,
+          createdAt,
+          updatedAt
+        )
+      }
+
+      for (const note of valid.standaloneNotes) {
+        const candidatePid =
+          typeof note.public_id === 'string' && note.public_id.trim() ? note.public_id.trim() : null
+        if (candidatePid && hasPublicIdStmt.get(candidatePid)) {
+          continue
+        }
+        const createdAt =
+          typeof note.created_at === 'string' && note.created_at ? note.created_at : nowIso
+        const updatedAt =
+          typeof note.updated_at === 'string' && note.updated_at ? note.updated_at : createdAt
+        const archivedAt =
+          typeof note.archived_at === 'string' && note.archived_at ? note.archived_at : null
+
+        insertNote.run(
+          candidatePid ?? randomUUID(),
+          note.title.trim(),
+          note.content,
+          null,
+          null,
+          null,
+          archivedAt,
+          createdAt,
+          updatedAt
+        )
       }
 
       return newSemesterId

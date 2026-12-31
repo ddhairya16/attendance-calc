@@ -21,6 +21,7 @@ import { registerChapterHandlers } from './ipc/chapters'
 import { registerGradingHandlers } from './ipc/grading'
 import { registerPlannerHandlers } from './ipc/planner'
 import { registerCondonationHandlers } from './ipc/condonation'
+import { registerNotesHandlers } from './ipc/notes'
 import { registerMiscHandlers } from './ipc/misc'
 
 const PRELOAD_PATH = path.join(__dirname, 'preload.js')
@@ -131,6 +132,20 @@ async function createWindow(): Promise<BrowserWindow> {
 
   // Deny popups and unexpected external navigations
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-prevent-unload', (event) => {
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'warning',
+      buttons: ['Leave & Discard Unsaved Changes', 'Stay'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'Unsaved Note Changes',
+      message: 'You have unsaved changes in your note.',
+      detail: 'If you close now, unsaved edits will be lost.',
+    })
+    if (choice === 0) {
+      event.preventDefault()
+    }
+  })
   win.webContents.on('will-navigate', (event, targetUrl) => {
     try {
       const parsed = new URL(targetUrl)
@@ -207,6 +222,7 @@ app.whenReady().then(async () => {
   registerGradingHandlers()
   registerPlannerHandlers()
   registerCondonationHandlers()
+  registerNotesHandlers()
   registerMiscHandlers()
   ipcMain.handle('app:getVersion', () => app.getVersion())
 

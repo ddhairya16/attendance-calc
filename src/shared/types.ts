@@ -149,6 +149,7 @@ export interface PurgeSummary {
   eventCount?: number
   taskCount?: number
   adjustmentCount?: number
+  noteCount?: number
 }
 
 export type CondonationCategory = 'official_duty' | 'medical' | 'other'
@@ -576,4 +577,56 @@ export interface ExportData {
   events?: AcademicEvent[]
   tasks?: AcademicTask[]
   adjustments?: AttendanceAdjustment[]
+  notes?: Note[]
+  standaloneNotes?: Note[]
+}
+
+export type NoteArchiveState = 'active' | 'archived' | 'all'
+export type NoteSortBy = 'updated_at' | 'title'
+
+export interface Note {
+  id: number
+  public_id: string
+  title: string
+  content: string
+  semester_id: number | null
+  subject_id: number | null
+  chapter_id: number | null
+  archived_at: string | null
+  created_at: string
+  updated_at: string
+  // Joined display fields (optional)
+  semester_name?: string | null
+  semester_is_archived?: number | null
+  subject_name?: string | null
+  subject_is_archived?: number | null
+  chapter_name?: string | null
+  snippet?: string | null
+}
+
+export interface NoteListFilter {
+  query?: string
+  semesterId?: number | null
+  subjectId?: number | null
+  chapterId?: number | null
+  archiveState?: NoteArchiveState
+  sortBy?: NoteSortBy
+  limit?: number
+  offset?: number
+}
+
+export interface CreateNotePayload {
+  title?: string
+  content?: string
+  semester_id?: number | null
+  subject_id?: number | null
+  chapter_id?: number | null
+}
+
+export interface UpdateNotePayload {
+  title?: string
+  content?: string
+  semester_id?: number | null
+  subject_id?: number | null
+  chapter_id?: number | null
 }

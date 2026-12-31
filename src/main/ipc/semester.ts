@@ -518,6 +518,11 @@ export function registerSemesterHandlers(): void {
         cnt: number
       }
     ).cnt
+    const noteCount = (
+      db().prepare(`SELECT COUNT(*) as cnt FROM notes WHERE semester_id = ?`).get(id) as {
+        cnt: number
+      }
+    ).cnt
 
     return {
       subjectCount,
@@ -530,6 +535,7 @@ export function registerSemesterHandlers(): void {
       eventCount,
       taskCount,
       adjustmentCount,
+      noteCount,
     }
   })
 
@@ -548,6 +554,14 @@ export function registerSemesterHandlers(): void {
     }
 
     const purgeTx = db().transaction(() => {
+      // Preserve historical notes as unassigned standalone notes rather than silently destroying them
+      db()
+        .prepare(
+          `UPDATE notes
+           SET semester_id = NULL, subject_id = NULL, chapter_id = NULL
+           WHERE semester_id = ?`
+        )
+        .run(id)
       db().prepare(`DELETE FROM attendance_adjustment_audit WHERE semester_id = ?`).run(id)
       db().prepare(`DELETE FROM attendance_adjustments WHERE semester_id = ?`).run(id)
       db().prepare(`DELETE FROM tasks WHERE semester_id = ?`).run(id)

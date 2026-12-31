@@ -24,7 +24,7 @@ contextBridge.exposeInMainWorld('api', {
 
   // Subjects
   subjects: {
-    getAll: () => ipcRenderer.invoke('subjects:getAll'),
+    getAll: (semesterId?: number) => ipcRenderer.invoke('subjects:getAll', semesterId),
     getArchived: () => ipcRenderer.invoke('subjects:getArchived'),
     create: (payload: unknown) => ipcRenderer.invoke('subjects:create', payload),
     update: (id: number, payload: unknown) => ipcRenderer.invoke('subjects:update', id, payload),
@@ -100,6 +100,20 @@ contextBridge.exposeInMainWorld('api', {
     delete: (id: number) => ipcRenderer.invoke('condonation:delete', id),
     updatePolicy: (semesterId: number, payload: unknown) =>
       ipcRenderer.invoke('condonation:updatePolicy', semesterId, payload),
+  },
+
+  // Notes
+  notes: {
+    list: (filter?: unknown) => ipcRenderer.invoke('notes:list', filter),
+    get: (id: number) => ipcRenderer.invoke('notes:get', id),
+    search: (query: string, filter?: unknown) => ipcRenderer.invoke('notes:search', query, filter),
+    create: (payload?: unknown) => ipcRenderer.invoke('notes:create', payload),
+    update: (id: number, payload: unknown) => ipcRenderer.invoke('notes:update', id, payload),
+    archive: (id: number) => ipcRenderer.invoke('notes:archive', id),
+    restore: (id: number) => ipcRenderer.invoke('notes:restore', id),
+    delete: (id: number) => ipcRenderer.invoke('notes:delete', id),
+    getSubjectCounts: (subjectId: number) => ipcRenderer.invoke('notes:getSubjectCounts', subjectId),
+    openExternalLink: (url: string) => ipcRenderer.invoke('notes:openExternalLink', url),
   },
 
   // Timetable

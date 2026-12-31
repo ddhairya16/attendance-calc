@@ -44,6 +44,10 @@ import type {
   CreateAttendanceAdjustmentPayload,
   DecideAttendanceAdjustmentPayload,
   UpdateAttendanceAdjustmentPayload,
+  Note,
+  NoteListFilter,
+  CreateNotePayload,
+  UpdateNotePayload,
 } from '../shared/types'
 import type { CumulativeGpaResult, SemesterGpaSummary } from '../shared/gradeMath'
 
@@ -63,7 +67,7 @@ interface WindowApi {
     activateTracking(id: number, runBackfill?: boolean): Promise<{ ok: boolean; markedCount: number }>
   }
   subjects: {
-    getAll(): Promise<Subject[]>
+    getAll(semesterId?: number): Promise<Subject[]>
     getArchived(): Promise<Subject[]>
     create(payload: CreateSubjectPayload): Promise<{ id: number }>
     update(id: number, payload: Partial<CreateSubjectPayload>): Promise<{ ok: boolean }>
@@ -141,6 +145,18 @@ interface WindowApi {
       credit_mode: CondonationCreditMode
       scope_policy: CondonationScopePolicy
     }>
+  }
+  notes: {
+    list(filter?: NoteListFilter): Promise<Note[]>
+    get(id: number): Promise<Note | null>
+    search(query: string, filter?: Omit<NoteListFilter, 'query'>): Promise<Note[]>
+    create(payload?: CreateNotePayload): Promise<Note>
+    update(id: number, payload: UpdateNotePayload): Promise<Note>
+    archive(id: number): Promise<Note>
+    restore(id: number): Promise<Note>
+    delete(id: number): Promise<{ ok: boolean }>
+    getSubjectCounts(subjectId: number): Promise<{ total: number; byChapter: Record<number, number> }>
+    openExternalLink(url: string): Promise<{ ok: boolean }>
   }
   timetable: {
     getAll(): Promise<TimetableSlot[]>
