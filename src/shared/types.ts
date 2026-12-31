@@ -148,6 +148,85 @@ export interface PurgeSummary {
   assessmentCount?: number
   eventCount?: number
   taskCount?: number
+  adjustmentCount?: number
+}
+
+export type CondonationCategory = 'official_duty' | 'medical' | 'other'
+export type CondonationApprovalStatus = 'pending' | 'approved' | 'rejected'
+export type CondonationCreditMode = 'count_as_present' | 'exclude_from_total'
+export type CondonationScopePolicy = 'allow_subject_wide' | 'component_only'
+
+export interface AttendanceAdjustment {
+  id: number
+  semester_id: number
+  subject_id: number
+  subject_name?: string
+  component_type: ComponentType | null
+  category: CondonationCategory
+  start_date: string
+  end_date: string
+  requested_units: number
+  approved_units: number
+  approval_status: CondonationApprovalStatus
+  reason: string | null
+  decision_note: string | null
+  decided_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface AttendanceAdjustmentAccounted extends AttendanceAdjustment {
+  approvedUnits: number
+  appliedUnits: number
+  unusedUnits: number
+  eligibleAbsenceCount: number
+  unclaimedEligibleCount: number
+  unusedReason: string | null
+  allocatedAbsenceIds: number[]
+}
+
+export interface AttendanceAdjustmentAuditEntry {
+  id: number
+  adjustment_id: number | null
+  semester_id: number
+  subject_id: number
+  subject_name?: string | null
+  action: 'created' | 'edited' | 'approved' | 'rejected' | 'revoked' | 'deleted'
+  previous_json: string | null
+  next_json: string | null
+  created_at: string
+}
+
+export interface CreateAttendanceAdjustmentPayload {
+  subject_id: number
+  component_type?: ComponentType | null
+  category: CondonationCategory
+  start_date: string
+  end_date: string
+  requested_units: number
+  reason?: string | null
+}
+
+export interface UpdateAttendanceAdjustmentPayload {
+  subject_id?: number
+  component_type?: ComponentType | null
+  category?: CondonationCategory
+  start_date?: string
+  end_date?: string
+  requested_units?: number
+  approved_units?: number
+  reason?: string | null
+}
+
+export interface DecideAttendanceAdjustmentPayload {
+  status: CondonationApprovalStatus
+  approved_units?: number
+  decision_note?: string | null
+}
+
+export interface CondonationPolicy {
+  credit_mode: CondonationCreditMode
+  scope_policy: CondonationScopePolicy
 }
 
 export type ClassOccurrenceKind = 'extra' | 'rescheduled'
@@ -168,6 +247,8 @@ export interface Semester {
   grading_snapshot_json?: string | null
   is_grades_locked?: number
   recorded_result_json?: string | null
+  condonation_credit_mode?: CondonationCreditMode
+  condonation_scope_policy?: CondonationScopePolicy
 }
 
 export interface Subject {
@@ -306,6 +387,14 @@ export interface ComponentBreakdown {
   safeBunks?: number
   lecturesNeeded?: number
   status?: 'green' | 'yellow' | 'red'
+  condonedCount?: number
+  adjustedPresent?: number
+  adjustedAbsent?: number
+  adjustedTotal?: number
+  adjustedPercentage?: number
+  adjustedSafeBunks?: number
+  adjustedLecturesNeeded?: number
+  adjustedStatus?: 'green' | 'yellow' | 'red'
 }
 
 export interface SubjectStats {
@@ -321,6 +410,14 @@ export interface SubjectStats {
   maxMissable: number
   status: 'green' | 'yellow' | 'red'
   componentStats?: ComponentBreakdown[]
+  condonedCount?: number
+  adjustedPresent?: number
+  adjustedAbsent?: number
+  adjustedTotal?: number
+  adjustedPercentage?: number
+  adjustedSafeBunks?: number
+  adjustedLecturesNeeded?: number
+  adjustedStatus?: 'green' | 'yellow' | 'red'
 }
 
 export interface OverallStats {
@@ -331,6 +428,13 @@ export interface OverallStats {
   safeBunks: number
   lecturesNeeded: number
   requirement: number
+  condonedCount?: number
+  adjustedAttended?: number
+  adjustedMissed?: number
+  adjustedTotal?: number
+  adjustedPercentage?: number
+  adjustedSafeBunks?: number
+  adjustedLecturesNeeded?: number
 }
 
 export interface SemesterProgress {
@@ -469,4 +573,5 @@ export interface ExportData {
   assessments?: Assessment[]
   events?: AcademicEvent[]
   tasks?: AcademicTask[]
+  adjustments?: AttendanceAdjustment[]
 }

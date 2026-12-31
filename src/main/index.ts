@@ -19,6 +19,7 @@ import { registerHolidayHandlers } from './ipc/holidays'
 import { registerChapterHandlers } from './ipc/chapters'
 import { registerGradingHandlers } from './ipc/grading'
 import { registerPlannerHandlers } from './ipc/planner'
+import { registerCondonationHandlers } from './ipc/condonation'
 import { registerMiscHandlers } from './ipc/misc'
 
 const PRELOAD_PATH = path.join(__dirname, 'preload.js')
@@ -183,6 +184,7 @@ app.whenReady().then(async () => {
   registerChapterHandlers()
   registerGradingHandlers()
   registerPlannerHandlers()
+  registerCondonationHandlers()
   registerMiscHandlers()
   ipcMain.handle('app:getVersion', () => app.getVersion())
 

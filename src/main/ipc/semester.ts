@@ -513,6 +513,11 @@ export function registerSemesterHandlers(): void {
         cnt: number
       }
     ).cnt
+    const adjustmentCount = (
+      db().prepare(`SELECT COUNT(*) as cnt FROM attendance_adjustments WHERE semester_id = ?`).get(id) as {
+        cnt: number
+      }
+    ).cnt
 
     return {
       subjectCount,
@@ -524,6 +529,7 @@ export function registerSemesterHandlers(): void {
       assessmentCount,
       eventCount,
       taskCount,
+      adjustmentCount,
     }
   })
 
@@ -537,6 +543,8 @@ export function registerSemesterHandlers(): void {
     if (!row) throw new Error('Semester not found')
 
     const purgeTx = db().transaction(() => {
+      db().prepare(`DELETE FROM attendance_adjustment_audit WHERE semester_id = ?`).run(id)
+      db().prepare(`DELETE FROM attendance_adjustments WHERE semester_id = ?`).run(id)
       db().prepare(`DELETE FROM tasks WHERE semester_id = ?`).run(id)
       db().prepare(`DELETE FROM academic_events WHERE semester_id = ?`).run(id)
       db().prepare(`DELETE FROM attendance WHERE semester_id = ?`).run(id)

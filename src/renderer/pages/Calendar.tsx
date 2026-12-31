@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { parseLocalDate, toLocalDateStr } from '../../shared/dateUtils'
 import type {
   AcademicEvent,
@@ -75,8 +76,17 @@ export default function CalendarPage() {
   const [dayError, setDayError] = useState<string | null>(null)
   const [holidays, setHolidays] = useState<Holiday[]>([])
   const [todayStr, setTodayStr] = useState(() => toLocalDateStr(new Date()))
+  const [searchParams, setSearchParams] = useSearchParams()
+  const viewMode: 'month' | 'agenda' =
+    searchParams.get('view') === 'agenda' ? 'agenda' : 'month'
+  const setViewMode = (mode: 'month' | 'agenda') => {
+    if (mode === 'agenda') {
+      setSearchParams({ view: 'agenda' }, { replace: true })
+    } else {
+      setSearchParams({}, { replace: true })
+    }
+  }
   const [addOccOpen, setAddOccOpen] = useState(false)
-  const [viewMode, setViewMode] = useState<'month' | 'agenda'>('month')
   const [monthEvents, setMonthEvents] = useState<AcademicEvent[]>([])
   const [monthTasks, setMonthTasks] = useState<AcademicTask[]>([])
   const [eventModalOpen, setEventModalOpen] = useState(false)

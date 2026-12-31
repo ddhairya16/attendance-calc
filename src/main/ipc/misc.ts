@@ -9,6 +9,7 @@ import type {
   AcademicEvent,
   AcademicTask,
   Assessment,
+  AttendanceAdjustment,
   AttendanceRecord,
   Chapter,
   ClassOccurrence,
@@ -323,6 +324,14 @@ export function registerMiscHandlers(): void {
       )
       .all(targetSemId) as AcademicTask[]
 
+    const adjustments = db()
+      .prepare(
+        `SELECT * FROM attendance_adjustments
+         WHERE semester_id = ?
+         ORDER BY start_date ASC, id ASC`
+      )
+      .all(targetSemId) as AttendanceAdjustment[]
+
     const exportData: ExportData = {
       version: '1.0.0',
       exportedAt: new Date().toISOString(),
@@ -336,6 +345,7 @@ export function registerMiscHandlers(): void {
       assessments,
       events,
       tasks,
+      adjustments,
     }
 
     return exportData

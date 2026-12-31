@@ -340,6 +340,11 @@ export function registerSubjectHandlers(): void {
           cnt: number
         }
       ).cnt
+      const adjustmentCount = (
+        db()
+          .prepare(`SELECT COUNT(*) as cnt FROM attendance_adjustments WHERE subject_id = ?`)
+          .get(id) as { cnt: number }
+      ).cnt
 
       if (
         attendanceCount === 0 &&
@@ -347,7 +352,8 @@ export function registerSubjectHandlers(): void {
         occurrenceCount === 0 &&
         assessmentCount === 0 &&
         eventCount === 0 &&
-        taskCount === 0
+        taskCount === 0 &&
+        adjustmentCount === 0
       ) {
         const hardDelete = db().transaction(() => {
           db().prepare(`DELETE FROM timetable_slots WHERE subject_id = ?`).run(id)
@@ -544,6 +550,11 @@ export function registerSubjectHandlers(): void {
         cnt: number
       }
     ).cnt
+    const adjustmentCount = (
+      db()
+        .prepare(`SELECT COUNT(*) as cnt FROM attendance_adjustments WHERE subject_id = ?`)
+        .get(id) as { cnt: number }
+    ).cnt
 
     return {
       slotCount,
@@ -553,6 +564,7 @@ export function registerSubjectHandlers(): void {
       assessmentCount,
       eventCount,
       taskCount,
+      adjustmentCount,
     }
   })
 
@@ -564,6 +576,8 @@ export function registerSubjectHandlers(): void {
     if (!subject) throw new Error('Subject not found')
 
     const purgeTx = db().transaction(() => {
+      db().prepare(`DELETE FROM attendance_adjustment_audit WHERE subject_id = ?`).run(id)
+      db().prepare(`DELETE FROM attendance_adjustments WHERE subject_id = ?`).run(id)
       db().prepare(`DELETE FROM tasks WHERE subject_id = ?`).run(id)
       db().prepare(`DELETE FROM academic_events WHERE subject_id = ?`).run(id)
       db().prepare(`DELETE FROM attendance WHERE subject_id = ?`).run(id)

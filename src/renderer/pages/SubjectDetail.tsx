@@ -6,6 +6,7 @@ import ChapterRatingControl, {
   CHAPTER_RATING_LEVELS,
   getChapterRatingMeta,
 } from '../components/ChapterRatingControl'
+import CondonationPanel from '../components/CondonationPanel'
 import ConfirmModal from '../components/ConfirmModal'
 import { toast } from '../components/Toast'
 import {
@@ -451,17 +452,24 @@ export default function SubjectDetail() {
             <div className={`text-3xl font-bold tabular-nums ${c.text}`}>
               {percentage.toFixed(1)}%
             </div>
-            <span
-              className={`inline-block text-xs mt-1 px-2.5 py-0.5 rounded-full font-medium ${c.badge}`}
-            >
-              {total === 0
-                ? 'No classes yet'
-                : status === 'green'
-                ? 'On track'
-                : status === 'yellow'
-                ? 'Borderline'
-                : 'Critical'}
-            </span>
+            <div className="flex items-center justify-end gap-1.5 mt-1 flex-wrap">
+              <span
+                className={`inline-block text-xs px-2.5 py-0.5 rounded-full font-medium ${c.badge}`}
+              >
+                {total === 0
+                  ? 'No classes yet'
+                  : status === 'green'
+                  ? 'Actual: On track'
+                  : status === 'yellow'
+                  ? 'Actual: Borderline'
+                  : 'Actual: Critical'}
+              </span>
+              {(stats.condonedCount ?? 0) > 0 && stats.adjustedPercentage !== undefined && (
+                <span className="inline-block text-xs px-2.5 py-0.5 rounded-full font-medium bg-indigo-50 text-indigo-700 border border-indigo-200/70 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/25 tabular-nums">
+                  Adjusted: {stats.adjustedPercentage.toFixed(1)}% (+{stats.condonedCount})
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
@@ -809,6 +817,11 @@ export default function SubjectDetail() {
                     >
                       {comp.total > 0 ? `${comp.percentage.toFixed(1)}%` : '—'}
                     </div>
+                    {(comp.condonedCount ?? 0) > 0 && comp.adjustedPercentage !== undefined && (
+                      <div className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 tabular-nums">
+                        Adjusted: {comp.adjustedPercentage.toFixed(1)}% (+{comp.condonedCount})
+                      </div>
+                    )}
                     {compSubLabel && (
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                         {compSubLabel}
@@ -904,6 +917,9 @@ export default function SubjectDetail() {
           ))}
         </div>
       </div>
+
+      {/* Duty & Medical Condonation Adjustments */}
+      <CondonationPanel subjectId={subject.id} subjectName={subject.name} />
 
       <ConfirmModal
         open={!!deleteTarget}

@@ -44,6 +44,7 @@ test('launches real hidden BrowserWindow with sandbox/contextIsolation, verifies
       'attendance',
       'backups',
       'chapters',
+      'condonation',
       'data',
       'events',
       'grading',

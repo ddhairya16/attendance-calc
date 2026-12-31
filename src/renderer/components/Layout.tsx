@@ -7,10 +7,8 @@ import { toast } from './Toast'
 import {
   IconDashboard,
   IconCalendarCheck,
-  IconShieldCheck,
   IconBookOpen,
   IconCalendar,
-  IconHistory,
   IconListTodo,
   IconSettings,
   IconSun,
@@ -27,12 +25,9 @@ interface LayoutProps {
 
 const navItems = [
   { to: '/', label: 'Dashboard', Icon: IconDashboard, exact: true },
-  { to: '/today', label: 'Today', Icon: IconCalendarCheck },
-  { to: '/bunk', label: 'Can I Bunk?', Icon: IconShieldCheck },
   { to: '/academics', label: 'Academics', Icon: IconBookOpen },
   { to: '/calendar', label: 'Calendar', Icon: IconCalendar },
   { to: '/tasks', label: 'Tasks & Revision', Icon: IconListTodo },
-  { to: '/history', label: 'History', Icon: IconHistory },
   { to: '/settings', label: 'Settings', Icon: IconSettings },
 ]
 

@@ -278,6 +278,7 @@ test('preserves chapters, History, Calendar, OverallStats while archived, and su
       assessmentCount: 0,
       eventCount: 0,
       taskCount: 0,
+      adjustmentCount: 0,
     })
 
     await invoke('subjects:purge', archivedSub.id)
@@ -371,6 +372,7 @@ test('semester archive/restore & purge safeguards work cleanly', async () => {
       assessmentCount: 0,
       eventCount: 0,
       taskCount: 0,
+      adjustmentCount: 0,
     })
 
     await invoke('semester:purge', sem1.id)

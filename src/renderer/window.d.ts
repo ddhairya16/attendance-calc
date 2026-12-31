@@ -36,6 +36,14 @@ import type {
   AcademicTask,
   UpsertAcademicTaskPayload,
   TaskStatus,
+  AttendanceAdjustmentAccounted,
+  AttendanceAdjustmentAuditEntry,
+  CondonationCreditMode,
+  CondonationPolicy,
+  CondonationScopePolicy,
+  CreateAttendanceAdjustmentPayload,
+  DecideAttendanceAdjustmentPayload,
+  UpdateAttendanceAdjustmentPayload,
 } from '../shared/types'
 import type { CumulativeGpaResult, SemesterGpaSummary } from '../shared/gradeMath'
 
@@ -114,6 +122,25 @@ interface WindowApi {
     update(id: number, payload: Partial<UpsertAcademicTaskPayload>): Promise<{ ok: boolean }>
     toggleStatus(id: number): Promise<{ ok: boolean; status: TaskStatus }>
     delete(id: number): Promise<{ ok: boolean }>
+  }
+  condonation: {
+    getAll(subjectId?: number): Promise<{
+      policy: CondonationPolicy
+      adjustments: AttendanceAdjustmentAccounted[]
+    }>
+    getAudit(subjectId?: number): Promise<AttendanceAdjustmentAuditEntry[]>
+    create(payload: CreateAttendanceAdjustmentPayload): Promise<{ id: number }>
+    update(id: number, payload: UpdateAttendanceAdjustmentPayload): Promise<{ ok: boolean }>
+    decide(id: number, payload: DecideAttendanceAdjustmentPayload): Promise<{ ok: boolean }>
+    delete(id: number): Promise<{ ok: boolean }>
+    updatePolicy(
+      semesterId: number,
+      payload: { credit_mode?: CondonationCreditMode; scope_policy?: CondonationScopePolicy }
+    ): Promise<{
+      ok: boolean
+      credit_mode: CondonationCreditMode
+      scope_policy: CondonationScopePolicy
+    }>
   }
   timetable: {
     getAll(): Promise<TimetableSlot[]>

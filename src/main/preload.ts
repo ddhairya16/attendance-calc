@@ -90,6 +90,18 @@ contextBridge.exposeInMainWorld('api', {
     delete: (id: number) => ipcRenderer.invoke('tasks:delete', id),
   },
 
+  // Condonation & Attendance Adjustments
+  condonation: {
+    getAll: (subjectId?: number) => ipcRenderer.invoke('condonation:getAll', subjectId),
+    getAudit: (subjectId?: number) => ipcRenderer.invoke('condonation:getAudit', subjectId),
+    create: (payload: unknown) => ipcRenderer.invoke('condonation:create', payload),
+    update: (id: number, payload: unknown) => ipcRenderer.invoke('condonation:update', id, payload),
+    decide: (id: number, payload: unknown) => ipcRenderer.invoke('condonation:decide', id, payload),
+    delete: (id: number) => ipcRenderer.invoke('condonation:delete', id),
+    updatePolicy: (semesterId: number, payload: unknown) =>
+      ipcRenderer.invoke('condonation:updatePolicy', semesterId, payload),
+  },
+
   // Timetable
   timetable: {
     getAll: () => ipcRenderer.invoke('timetable:getAll'),

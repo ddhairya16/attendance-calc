@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3'
 import { getDb, getSchemaVersion } from './database'
 import { GRADING_PRESETS } from '../../shared/gradeMath'
 
-export const CURRENT_SCHEMA_VERSION = 6
+export const CURRENT_SCHEMA_VERSION = 7
 
 export class IncompatibleDatabaseVersionError extends Error {
   readonly dbVersion: number
@@ -89,8 +89,10 @@ function createFreshV4Schema(db: Database.Database, nowIso: string): void {
       auto_backfill_pending INTEGER NOT NULL DEFAULT 0 CHECK(auto_backfill_pending IN (0,1)),
       grading_profile_id    INTEGER REFERENCES grading_profiles(id) ON DELETE SET NULL,
       grading_snapshot_json TEXT,
-      is_grades_locked      INTEGER NOT NULL DEFAULT 0 CHECK(is_grades_locked IN (0,1)),
-      recorded_result_json  TEXT
+      is_grades_locked         INTEGER NOT NULL DEFAULT 0 CHECK(is_grades_locked IN (0,1)),
+      recorded_result_json     TEXT,
+      condonation_credit_mode  TEXT    NOT NULL DEFAULT 'count_as_present' CHECK(condonation_credit_mode IN ('count_as_present','exclude_from_total')),
+      condonation_scope_policy TEXT    NOT NULL DEFAULT 'allow_subject_wide' CHECK(condonation_scope_policy IN ('allow_subject_wide','component_only'))
     );
 
     CREATE TABLE IF NOT EXISTS subjects (
@@ -223,6 +225,36 @@ function createFreshV4Schema(db: Database.Database, nowIso: string): void {
       created_at   TEXT    NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS attendance_adjustments (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      semester_id     INTEGER NOT NULL REFERENCES semesters(id) ON DELETE RESTRICT,
+      subject_id      INTEGER NOT NULL REFERENCES subjects(id) ON DELETE RESTRICT,
+      component_type  TEXT    CHECK(component_type IS NULL OR component_type IN ('Lecture','Practical','Tutorial')),
+      category        TEXT    NOT NULL CHECK(category IN ('official_duty','medical','other')),
+      start_date      TEXT    NOT NULL,
+      end_date        TEXT    NOT NULL,
+      requested_units INTEGER NOT NULL CHECK(requested_units > 0),
+      approved_units  INTEGER NOT NULL DEFAULT 0 CHECK(approved_units >= 0),
+      approval_status TEXT    NOT NULL DEFAULT 'pending' CHECK(approval_status IN ('pending','approved','rejected')),
+      reason          TEXT,
+      decision_note   TEXT,
+      decided_at      TEXT,
+      created_at      TEXT    NOT NULL,
+      updated_at      TEXT    NOT NULL,
+      CHECK(end_date >= start_date)
+    );
+
+    CREATE TABLE IF NOT EXISTS attendance_adjustment_audit (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      adjustment_id INTEGER REFERENCES attendance_adjustments(id) ON DELETE SET NULL,
+      semester_id   INTEGER NOT NULL REFERENCES semesters(id) ON DELETE RESTRICT,
+      subject_id    INTEGER NOT NULL REFERENCES subjects(id) ON DELETE RESTRICT,
+      action        TEXT    NOT NULL CHECK(action IN ('created','edited','approved','rejected','revoked','deleted')),
+      previous_json TEXT,
+      next_json     TEXT,
+      created_at    TEXT    NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version    INTEGER PRIMARY KEY,
       name       TEXT NOT NULL,
@@ -251,6 +283,10 @@ function createFreshV4Schema(db: Database.Database, nowIso: string): void {
     CREATE INDEX IF NOT EXISTS idx_tasks_sem_status      ON tasks(semester_id, status);
     CREATE INDEX IF NOT EXISTS idx_tasks_due             ON tasks(due_date);
     CREATE INDEX IF NOT EXISTS idx_tasks_subject         ON tasks(subject_id);
+    CREATE INDEX IF NOT EXISTS idx_adjustments_sem_status ON attendance_adjustments(semester_id, approval_status);
+    CREATE INDEX IF NOT EXISTS idx_adjustments_sub_dates  ON attendance_adjustments(subject_id, start_date, end_date);
+    CREATE INDEX IF NOT EXISTS idx_adjustment_audit_sem   ON attendance_adjustment_audit(semester_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_adjustment_audit_adj   ON attendance_adjustment_audit(adjustment_id);
   `)
 
   seedDefaultGradingProfiles(db, nowIso)
@@ -264,8 +300,9 @@ function createFreshV4Schema(db: Database.Database, nowIso: string): void {
   insertMigration.run(4, 'university_agnostic_grading_and_assessments', nowIso)
   insertMigration.run(5, 'tracking_controls_and_grade_locking', nowIso)
   insertMigration.run(6, 'academic_events_and_tasks', nowIso)
+  insertMigration.run(7, 'condonation_adjustments_and_audit', nowIso)
 
-  db.pragma('user_version = 6')
+  db.pragma('user_version = 7')
 }
 
 function applyMigrationV1(db: Database.Database, nowIso: string): void {
@@ -709,6 +746,68 @@ function applyMigrationV6(db: Database.Database, nowIso: string): void {
   db.pragma('user_version = 6')
 }
 
+function applyMigrationV7(db: Database.Database, nowIso: string): void {
+  const semesterCols = getTableColumns(db, 'semesters')
+  if (!semesterCols.has('condonation_credit_mode')) {
+    db.exec(
+      `ALTER TABLE semesters ADD COLUMN condonation_credit_mode TEXT NOT NULL DEFAULT 'count_as_present' CHECK(condonation_credit_mode IN ('count_as_present','exclude_from_total'))`
+    )
+  }
+  if (!semesterCols.has('condonation_scope_policy')) {
+    db.exec(
+      `ALTER TABLE semesters ADD COLUMN condonation_scope_policy TEXT NOT NULL DEFAULT 'allow_subject_wide' CHECK(condonation_scope_policy IN ('allow_subject_wide','component_only'))`
+    )
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS attendance_adjustments (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      semester_id     INTEGER NOT NULL REFERENCES semesters(id) ON DELETE RESTRICT,
+      subject_id      INTEGER NOT NULL REFERENCES subjects(id) ON DELETE RESTRICT,
+      component_type  TEXT    CHECK(component_type IS NULL OR component_type IN ('Lecture','Practical','Tutorial')),
+      category        TEXT    NOT NULL CHECK(category IN ('official_duty','medical','other')),
+      start_date      TEXT    NOT NULL,
+      end_date        TEXT    NOT NULL,
+      requested_units INTEGER NOT NULL CHECK(requested_units > 0),
+      approved_units  INTEGER NOT NULL DEFAULT 0 CHECK(approved_units >= 0),
+      approval_status TEXT    NOT NULL DEFAULT 'pending' CHECK(approval_status IN ('pending','approved','rejected')),
+      reason          TEXT,
+      decision_note   TEXT,
+      decided_at      TEXT,
+      created_at      TEXT    NOT NULL,
+      updated_at      TEXT    NOT NULL,
+      CHECK(end_date >= start_date)
+    );
+
+    CREATE TABLE IF NOT EXISTS attendance_adjustment_audit (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      adjustment_id INTEGER REFERENCES attendance_adjustments(id) ON DELETE SET NULL,
+      semester_id   INTEGER NOT NULL REFERENCES semesters(id) ON DELETE RESTRICT,
+      subject_id    INTEGER NOT NULL REFERENCES subjects(id) ON DELETE RESTRICT,
+      action        TEXT    NOT NULL CHECK(action IN ('created','edited','approved','rejected','revoked','deleted')),
+      previous_json TEXT,
+      next_json     TEXT,
+      created_at    TEXT    NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_adjustments_sem_status ON attendance_adjustments(semester_id, approval_status);
+    CREATE INDEX IF NOT EXISTS idx_adjustments_sub_dates  ON attendance_adjustments(subject_id, start_date, end_date);
+    CREATE INDEX IF NOT EXISTS idx_adjustment_audit_sem   ON attendance_adjustment_audit(semester_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_adjustment_audit_adj   ON attendance_adjustment_audit(adjustment_id);
+  `)
+
+  const fkIssues = db.pragma('foreign_key_check') as unknown[]
+  if (fkIssues.length > 0) {
+    throw new Error(`Foreign key check failed during migration v7: ${JSON.stringify(fkIssues)}`)
+  }
+
+  db.prepare(
+    `INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`
+  ).run(7, 'condonation_adjustments_and_audit', nowIso)
+
+  db.pragma('user_version = 7')
+}
+
 export function runMigrationsOnDb(db: Database.Database): void {
   const currentVersion = getSchemaVersion(db)
 
@@ -765,6 +864,10 @@ export function runMigrationsOnDb(db: Database.Database): void {
       }
       if (version < 6) {
         applyMigrationV6(db, nowIso)
+        version = 6
+      }
+      if (version < 7) {
+        applyMigrationV7(db, nowIso)
       }
     }
 

@@ -2,11 +2,13 @@ import { ipcMain } from 'electron'
 import { getDb, isDbMaintenanceLocked } from '../db/database'
 import { getEffectiveSlotsForDate } from '../repositories/timetableRepo'
 import { runAutoAttendance } from '../services/attendanceEngine'
+import { computeSemesterCondonation } from '../services/condonationService'
 import {
   calculateAttendanceStats,
   resolveComponentRequirement,
   resolveSubjectRequirement,
 } from '../../shared/attendanceMath'
+import { calculateAdjustedAttendanceStats } from '../../shared/condonationMath'
 import { getLocalDayOfWeek, isValidDateStr } from '../../shared/dateUtils'
 import type {
   AttendanceRecord,
@@ -568,6 +570,8 @@ export function registerAttendanceHandlers(): void {
       map.set(row.type, row)
     }
 
+    const condonation = computeSemesterCondonation(db(), semester.id)
+
     return subjects.map((subject): SubjectStats => {
       const subjectReq = resolveSubjectRequirement(semester.requirement, subject)
       const raw = subjectSummaryMap.get(subject.id)
@@ -577,6 +581,19 @@ export function registerAttendanceHandlers(): void {
         raw?.cancelled ?? 0,
         subjectReq
       )
+
+      const subjectCondoned = condonation.allocation.creditedBySubject.get(subject.id) ?? 0
+      const adjustedSubj =
+        subjectCondoned > 0
+          ? calculateAdjustedAttendanceStats(
+              raw?.present ?? 0,
+              raw?.absent ?? 0,
+              raw?.cancelled ?? 0,
+              subjectCondoned,
+              subjectReq,
+              condonation.policy.credit_mode
+            )
+          : null
 
       const compMap = componentBySubject.get(subject.id) ?? new Map()
       const componentStats: ComponentBreakdown[] = []
@@ -596,6 +613,20 @@ export function registerAttendanceHandlers(): void {
           row?.cancelled ?? 0,
           compReq
         )
+        const compCondoned =
+          condonation.allocation.creditedBySubjectComponent.get(`${subject.id}:${compType}`) ?? 0
+        const adjustedComp =
+          compCondoned > 0
+            ? calculateAdjustedAttendanceStats(
+                row?.present ?? 0,
+                row?.absent ?? 0,
+                row?.cancelled ?? 0,
+                compCondoned,
+                compReq,
+                condonation.policy.credit_mode
+              )
+            : null
+
         componentStats.push({
           type: compType,
           total: cs.total,
@@ -607,6 +638,18 @@ export function registerAttendanceHandlers(): void {
           safeBunks: cs.safeBunks,
           lecturesNeeded: cs.lecturesNeeded,
           status: cs.status,
+          ...(adjustedComp
+            ? {
+                condonedCount: compCondoned,
+                adjustedPresent: adjustedComp.present,
+                adjustedAbsent: adjustedComp.absent,
+                adjustedTotal: adjustedComp.total,
+                adjustedPercentage: adjustedComp.percentage,
+                adjustedSafeBunks: adjustedComp.safeBunks,
+                adjustedLecturesNeeded: adjustedComp.lecturesNeeded,
+                adjustedStatus: adjustedComp.status,
+              }
+            : {}),
         })
       }
 
@@ -623,6 +666,18 @@ export function registerAttendanceHandlers(): void {
         maxMissable: stats.safeBunks,
         status: stats.status,
         componentStats,
+        ...(adjustedSubj
+          ? {
+              condonedCount: subjectCondoned,
+              adjustedPresent: adjustedSubj.present,
+              adjustedAbsent: adjustedSubj.absent,
+              adjustedTotal: adjustedSubj.total,
+              adjustedPercentage: adjustedSubj.percentage,
+              adjustedSafeBunks: adjustedSubj.safeBunks,
+              adjustedLecturesNeeded: adjustedSubj.lecturesNeeded,
+              adjustedStatus: adjustedSubj.status,
+            }
+          : {}),
       }
     })
   })
@@ -660,6 +715,20 @@ export function registerAttendanceHandlers(): void {
       semester.requirement
     )
 
+    const condonation = computeSemesterCondonation(db(), semester.id)
+    const totalCondoned = condonation.allocation.totalCredited
+    const adjustedOverall =
+      totalCondoned > 0
+        ? calculateAdjustedAttendanceStats(
+            raw?.present ?? 0,
+            raw?.absent ?? 0,
+            raw?.cancelled ?? 0,
+            totalCondoned,
+            semester.requirement,
+            condonation.policy.credit_mode
+          )
+        : null
+
     return {
       totalLectures: stats.total,
       attended: stats.present,
@@ -668,6 +737,17 @@ export function registerAttendanceHandlers(): void {
       safeBunks: stats.safeBunks,
       lecturesNeeded: stats.lecturesNeeded,
       requirement: semester.requirement,
+      ...(adjustedOverall
+        ? {
+            condonedCount: totalCondoned,
+            adjustedAttended: adjustedOverall.present,
+            adjustedMissed: adjustedOverall.absent,
+            adjustedTotal: adjustedOverall.total,
+            adjustedPercentage: adjustedOverall.percentage,
+            adjustedSafeBunks: adjustedOverall.safeBunks,
+            adjustedLecturesNeeded: adjustedOverall.lecturesNeeded,
+          }
+        : {}),
     }
   })
 

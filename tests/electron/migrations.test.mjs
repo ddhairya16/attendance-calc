@@ -287,6 +287,10 @@ function assertCleanV2SchemaAndData(db, preStats) {
     'idx_tasks_sem_status',
     'idx_tasks_due',
     'idx_tasks_subject',
+    'idx_adjustments_sem_status',
+    'idx_adjustments_sub_dates',
+    'idx_adjustment_audit_sem',
+    'idx_adjustment_audit_adj',
   ]) {
     assert.ok(indexes.has(idx), `Missing expected index ${idx}`)
   }
@@ -300,6 +304,8 @@ function assertCleanV2SchemaAndData(db, preStats) {
     'auto_backfill_pending',
     'is_grades_locked',
     'recorded_result_json',
+    'condonation_credit_mode',
+    'condonation_scope_policy',
   ]) {
     assert.ok(semesterCols.has(col), `semesters missing column ${col}`)
   }
@@ -307,7 +313,7 @@ function assertCleanV2SchemaAndData(db, preStats) {
   const migrations = db.prepare(`SELECT version FROM schema_migrations ORDER BY version`).all()
   assert.deepEqual(
     migrations.map((m) => m.version),
-    [1, 2, 3, 4, 5, 6]
+    [1, 2, 3, 4, 5, 6, 7]
   )
 
   const profilesCount = db.prepare(`SELECT COUNT(*) as cnt FROM grading_profiles`).get().cnt
@@ -330,6 +336,24 @@ function assertCleanV2SchemaAndData(db, preStats) {
   assert.equal(taskFks.get('subject_id')?.on_delete.toUpperCase(), 'RESTRICT')
   assert.equal(taskFks.get('event_id')?.table, 'academic_events')
   assert.equal(taskFks.get('event_id')?.on_delete.toUpperCase(), 'SET NULL')
+
+  const adjFks = new Map(
+    db.pragma(`foreign_key_list('attendance_adjustments')`).map((fk) => [fk.from, fk])
+  )
+  assert.equal(adjFks.get('semester_id')?.table, 'semesters')
+  assert.equal(adjFks.get('semester_id')?.on_delete.toUpperCase(), 'RESTRICT')
+  assert.equal(adjFks.get('subject_id')?.table, 'subjects')
+  assert.equal(adjFks.get('subject_id')?.on_delete.toUpperCase(), 'RESTRICT')
+
+  const auditFks = new Map(
+    db.pragma(`foreign_key_list('attendance_adjustment_audit')`).map((fk) => [fk.from, fk])
+  )
+  assert.equal(auditFks.get('adjustment_id')?.table, 'attendance_adjustments')
+  assert.equal(auditFks.get('adjustment_id')?.on_delete.toUpperCase(), 'SET NULL')
+  assert.equal(auditFks.get('semester_id')?.table, 'semesters')
+  assert.equal(auditFks.get('semester_id')?.on_delete.toUpperCase(), 'RESTRICT')
+  assert.equal(auditFks.get('subject_id')?.table, 'subjects')
+  assert.equal(auditFks.get('subject_id')?.on_delete.toUpperCase(), 'RESTRICT')
 
   const postStats = snapshotMigratedStats(db)
   assert.equal(postStats.totalRows, preStats.totalRows)

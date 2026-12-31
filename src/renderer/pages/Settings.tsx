@@ -3,6 +3,8 @@ import { toLocalDateStr } from '../../shared/dateUtils'
 import { getPresetConfig, normalizeAndValidateGradingConfig } from '../../shared/gradeMath'
 import type {
   BackupInfo,
+  CondonationCreditMode,
+  CondonationScopePolicy,
   DayOfWeek,
   ExportData,
   GradingProfile,
@@ -127,6 +129,7 @@ export default function SettingsPage() {
   const [editSem, setEditSem] = useState(false)
   const [semError, setSemError] = useState('')
   const [savingSem, setSavingSem] = useState(false)
+  const [savingPolicy, setSavingPolicy] = useState(false)
   const [semForm, setSemForm] = useState({
     semesterName: '',
     startDate: '',
@@ -1213,6 +1216,68 @@ export default function SettingsPage() {
           </div>
         )}
       </Section>
+
+      {/* Condonation Policy */}
+      {semester && (
+        <Section title="Attendance Condonation Policy">
+          <Row label="Calculation policy for excused absences">
+            <select
+              aria-label="Condonation calculation policy"
+              disabled={savingPolicy}
+              value={semester.condonation_credit_mode ?? 'count_as_present'}
+              onChange={async (e) => {
+                const mode = e.target.value as CondonationCreditMode
+                setSavingPolicy(true)
+                try {
+                  await window.api.condonation.updatePolicy(semester.id, { credit_mode: mode })
+                  toast('Condonation calculation policy updated', 'success')
+                  skipNextAttendanceEventRef.current = true
+                  window.dispatchEvent(new CustomEvent('attendance-changed'))
+                  window.dispatchEvent(new CustomEvent('condonation-changed'))
+                  await load()
+                } catch (err) {
+                  toast(err instanceof Error ? err.message : 'Failed to update policy', 'error')
+                } finally {
+                  if (mountedRef.current) setSavingPolicy(false)
+                }
+              }}
+              className="border border-slate-200 dark:border-white/[0.1] rounded-lg px-2.5 py-1.5 text-xs
+                         bg-white dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100 disabled:opacity-50"
+            >
+              <option value="count_as_present">Count excused absence as attended</option>
+              <option value="exclude_from_total">Exclude excused absence from total</option>
+            </select>
+          </Row>
+          <Row label="Component scope rule">
+            <select
+              aria-label="Condonation component scope rule"
+              disabled={savingPolicy}
+              value={semester.condonation_scope_policy ?? 'allow_subject_wide'}
+              onChange={async (e) => {
+                const scope = e.target.value as CondonationScopePolicy
+                setSavingPolicy(true)
+                try {
+                  await window.api.condonation.updatePolicy(semester.id, { scope_policy: scope })
+                  toast('Condonation scope rule updated', 'success')
+                  skipNextAttendanceEventRef.current = true
+                  window.dispatchEvent(new CustomEvent('attendance-changed'))
+                  window.dispatchEvent(new CustomEvent('condonation-changed'))
+                  await load()
+                } catch (err) {
+                  toast(err instanceof Error ? err.message : 'Failed to update scope rule', 'error')
+                } finally {
+                  if (mountedRef.current) setSavingPolicy(false)
+                }
+              }}
+              className="border border-slate-200 dark:border-white/[0.1] rounded-lg px-2.5 py-1.5 text-xs
+                         bg-white dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100 disabled:opacity-50"
+            >
+              <option value="allow_subject_wide">Allow subject-wide &amp; component-specific</option>
+              <option value="component_only">Require specific component (no spillover)</option>
+            </select>
+          </Row>
+        </Section>
+      )}
 
       {/* Academic Grading System */}
       <div className="mb-7">

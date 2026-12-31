@@ -2,24 +2,37 @@ import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { countWorkingDays, parseLocalDate, toLocalDateStr } from '../../shared/dateUtils'
 import type {
+  AcademicEvent,
+  AcademicTask,
+  AttendanceStatus,
+  ClassOccurrence,
+  DayAttendanceSlot,
   FocusChapter,
   Holiday,
   OverallStats,
   Semester,
   SubjectStats,
+  TimetableSlot,
 } from '../../shared/types'
+import AddEventModal from '../components/AddEventModal'
+import AddOccurrenceModal from '../components/AddOccurrenceModal'
 import ChapterRatingControl, { getChapterRatingMeta } from '../components/ChapterRatingControl'
+import DashboardAttendanceIntelligence from '../components/DashboardAttendanceIntelligence'
+import DashboardPlannerStrip from '../components/DashboardPlannerStrip'
+import DashboardTodayPanel from '../components/DashboardTodayPanel'
 import { toast } from '../components/Toast'
 import {
   IconAlertTriangle,
   IconBookMarked,
-  IconChevronRight,
   IconFlame,
   IconRefresh,
-  IconShieldCheck,
   IconSparkles,
   IconTarget,
 } from '../components/Icons'
+
+function getNowMinutes(d: Date): number {
+  return d.getHours() * 60 + d.getMinutes()
+}
 
 function AttendanceRing({
   percentage,
@@ -87,6 +100,21 @@ export default function Dashboard() {
   const [allChapters, setAllChapters] = useState<FocusChapter[]>([])
   const [updatingChapterId, setUpdatingChapterId] = useState<number | null>(null)
   const [todayStr, setTodayStr] = useState(() => toLocalDateStr(new Date()))
+  const [nowMinutes, setNowMinutes] = useState(() => getNowMinutes(new Date()))
+  const [todayRecords, setTodayRecords] = useState<DayAttendanceSlot[]>([])
+  const [todayHoliday, setTodayHoliday] = useState(false)
+  const [tomorrowHoliday, setTomorrowHoliday] = useState(false)
+  const [todaySlots, setTodaySlots] = useState<TimetableSlot[]>([])
+  const [tomorrowSlots, setTomorrowSlots] = useState<TimetableSlot[]>([])
+  const [todayOccurrences, setTodayOccurrences] = useState<ClassOccurrence[]>([])
+  const [tomorrowOccurrences, setTomorrowOccurrences] = useState<ClassOccurrence[]>([])
+  const [todayMarked, setTodayMarked] = useState<Map<string, AttendanceStatus>>(new Map())
+  const [tomorrowMarked, setTomorrowMarked] = useState<Map<string, AttendanceStatus>>(new Map())
+  const [events, setEvents] = useState<AcademicEvent[]>([])
+  const [tasks, setTasks] = useState<AcademicTask[]>([])
+  const [pendingCondonationsCount, setPendingCondonationsCount] = useState(0)
+  const [addOccOpen, setAddOccOpen] = useState(false)
+  const [addEventOpen, setAddEventOpen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const todayRef = useRef(todayStr)
@@ -105,15 +133,65 @@ export default function Dashboard() {
     const reqId = ++reqIdRef.current
     setLoadError(null)
     try {
-      const [ov, subs, sem, hols, focus, chapters] = await Promise.all([
+      const now = new Date()
+      const currentTodayStr = toLocalDateStr(now)
+      const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+      const tomorrowStr = toLocalDateStr(tomorrow)
+
+      const [
+        ov,
+        subs,
+        sem,
+        hols,
+        focus,
+        chapters,
+        dayRecs,
+        holToday,
+        holTmrw,
+        tSlots,
+        tmSlots,
+        tOccs,
+        tmOccs,
+        tmAtt,
+        evs,
+        tks,
+        condonationData,
+      ] = await Promise.all([
         window.api.attendance.getOverallStats(),
         window.api.attendance.getSubjectStats(),
         window.api.semester.getActive(),
         window.api.holidays.getAll(),
         window.api.chapters.getFocusList(3),
         window.api.chapters.getAllForActiveSemester(),
+        window.api.attendance.getByDate(currentTodayStr),
+        window.api.holidays.isHoliday(currentTodayStr),
+        window.api.holidays.isHoliday(tomorrowStr),
+        window.api.timetable.getEffectiveForDate(currentTodayStr),
+        window.api.timetable.getEffectiveForDate(tomorrowStr),
+        window.api.occurrences.getByDate(currentTodayStr),
+        window.api.occurrences.getByDate(tomorrowStr),
+        window.api.attendance.getByDate(tomorrowStr),
+        window.api.events.getAll(),
+        window.api.tasks.getAll(),
+        window.api.condonation.getAll(),
       ])
       if (!mountedRef.current || reqId !== reqIdRef.current) return
+
+      const mapMarked = (recs: DayAttendanceSlot[]) => {
+        const m = new Map<string, AttendanceStatus>()
+        for (const rec of recs) {
+          if (rec.status === null) continue
+          if (rec.slot_id !== null) m.set(`slot-${rec.slot_id}`, rec.status)
+          else if (rec.occurrence_id !== null && rec.occurrence_id !== undefined) {
+            m.set(`occ-${rec.occurrence_id}`, rec.status)
+          }
+        }
+        return m
+      }
+
+      todayRef.current = currentTodayStr
+      setTodayStr(currentTodayStr)
+      setNowMinutes(getNowMinutes(now))
       setOverall(ov)
       setSubjects(subs)
       setSemester(sem)
@@ -124,6 +202,20 @@ export default function Dashboard() {
           .sort((a, b) => (a.rating ?? 99) - (b.rating ?? 99))
       )
       setAllChapters(chapters)
+      setTodayRecords(dayRecs)
+      setTodayHoliday(holToday)
+      setTomorrowHoliday(holTmrw)
+      setTodaySlots(tSlots)
+      setTomorrowSlots(tmSlots)
+      setTodayOccurrences(tOccs)
+      setTomorrowOccurrences(tmOccs)
+      setTodayMarked(mapMarked(dayRecs))
+      setTomorrowMarked(mapMarked(tmAtt))
+      setEvents(evs)
+      setTasks(tks)
+      setPendingCondonationsCount(
+        condonationData.adjustments.filter((a) => a.approval_status === 'pending').length
+      )
       setLoadError(null)
     } catch (err) {
       if (mountedRef.current && reqId === reqIdRef.current) {
@@ -151,21 +243,31 @@ export default function Dashboard() {
       }
       void load()
     }
-    window.addEventListener('attendance-changed', onRefresh)
-    window.addEventListener('chapters-changed', onChaptersChanged)
-
-    const timer = setInterval(() => {
-      const nowStr = toLocalDateStr(new Date())
+    const tickClock = () => {
+      const now = new Date()
+      setNowMinutes(getNowMinutes(now))
+      const nowStr = toLocalDateStr(now)
       if (nowStr !== todayRef.current) {
         todayRef.current = nowStr
         setTodayStr(nowStr)
         void load()
       }
-    }, 60_000)
+    }
+
+    window.addEventListener('attendance-changed', onRefresh)
+    window.addEventListener('condonation-changed', onRefresh)
+    window.addEventListener('planner-changed', onRefresh)
+    window.addEventListener('chapters-changed', onChaptersChanged)
+    window.addEventListener('focus', tickClock)
+
+    const timer = setInterval(tickClock, 30_000)
 
     return () => {
       window.removeEventListener('attendance-changed', onRefresh)
+      window.removeEventListener('condonation-changed', onRefresh)
+      window.removeEventListener('planner-changed', onRefresh)
       window.removeEventListener('chapters-changed', onChaptersChanged)
+      window.removeEventListener('focus', tickClock)
       clearInterval(timer)
     }
   }, [load])
@@ -369,10 +471,18 @@ export default function Dashboard() {
                   >
                     {overall.percentage.toFixed(1)}%
                   </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-                    {overall.totalLectures === 0
-                      ? 'No classes recorded yet'
-                      : `${overall.attended} attended out of ${overall.totalLectures} counted classes`}
+                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums flex flex-wrap items-center gap-2">
+                    <span>
+                      {overall.totalLectures === 0
+                        ? 'No classes recorded yet'
+                        : `${overall.attended} attended out of ${overall.totalLectures} counted classes`}
+                    </span>
+                    {(overall.condonedCount ?? 0) > 0 && overall.adjustedPercentage !== undefined && (
+                      <span className="badge bg-indigo-50 text-indigo-700 border border-indigo-200/70 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/25 text-[11px]">
+                        Adjusted: {overall.adjustedPercentage.toFixed(1)}% (+
+                        {overall.condonedCount} condoned)
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -498,24 +608,62 @@ export default function Dashboard() {
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => navigate('/bunk')}
-                className="mt-4 w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-[#1a1f2e] border border-slate-200/80 dark:border-white/[0.08] hover:border-indigo-300 dark:hover:border-indigo-500/40 hover:bg-indigo-50/60 dark:hover:bg-indigo-500/10 transition-colors text-left group"
-              >
-                <span className="flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200">
-                  <IconShieldCheck size={15} className="text-[#4f46e5] dark:text-indigo-400" />
-                  Can I skip upcoming classes?
-                </span>
-                <span className="inline-flex items-center gap-1 text-xs font-medium text-[#4f46e5] dark:text-indigo-400 group-hover:translate-x-0.5 transition-transform">
-                  Check
-                  <IconChevronRight size={13} />
-                </span>
-              </button>
+              {pendingCondonationsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/academics/adjustments')}
+                  className="mt-4 w-full flex items-center justify-between px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 hover:border-amber-300 dark:hover:border-amber-500/40 transition-colors text-left"
+                >
+                  <span className="text-xs font-medium text-amber-800 dark:text-amber-300">
+                    {pendingCondonationsCount} condonation request
+                    {pendingCondonationsCount !== 1 ? 's' : ''} pending review
+                  </span>
+                  <span className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                    Review →
+                  </span>
+                </button>
+              )}
             </div>
           )}
         </div>
       )}
+
+      {/* Daily Operating Workspace: Schedule & Intelligence (left) + Approaching & Open Tasks (right) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className="lg:col-span-7 space-y-5">
+          <DashboardTodayPanel
+            today={todayStr}
+            nowMinutes={nowMinutes}
+            records={todayRecords}
+            isHoliday={todayHoliday}
+            onOpenAddOccurrence={() => setAddOccOpen(true)}
+          />
+
+          <DashboardAttendanceIntelligence
+            semester={semester}
+            subjects={subjects}
+            nowMinutes={nowMinutes}
+            todaySlots={todaySlots}
+            tomorrowSlots={tomorrowSlots}
+            todayOccurrences={todayOccurrences}
+            tomorrowOccurrences={tomorrowOccurrences}
+            todayMarked={todayMarked}
+            tomorrowMarked={tomorrowMarked}
+            todayHoliday={todayHoliday}
+            tomorrowHoliday={tomorrowHoliday}
+          />
+        </div>
+
+        <div className="lg:col-span-5">
+          <DashboardPlannerStrip
+            todayStr={todayStr}
+            events={events}
+            tasks={tasks}
+            onOpenAddEvent={() => setAddEventOpen(true)}
+            onChanged={() => void load()}
+          />
+        </div>
+      </div>
 
       {/* Chapters to Pay Attention To */}
       <section aria-labelledby="focus-chapters-heading">
@@ -659,6 +807,19 @@ export default function Dashboard() {
           </div>
         </section>
       )}
+
+      <AddOccurrenceModal
+        open={addOccOpen}
+        defaultDate={todayStr}
+        onClose={() => setAddOccOpen(false)}
+        onCreated={() => void load()}
+      />
+      <AddEventModal
+        open={addEventOpen}
+        defaultDate={todayStr}
+        onClose={() => setAddEventOpen(false)}
+        onSaved={() => void load()}
+      />
     </div>
   )
 }
@@ -755,8 +916,15 @@ function SubjectCard({
             {present}P · {absent}A · {total} total
           </div>
         </div>
-        <div className={`text-lg font-bold tabular-nums flex-shrink-0 ${c.text}`}>
-          {percentage.toFixed(1)}%
+        <div className={`text-right flex-shrink-0`}>
+          <div className={`text-lg font-bold tabular-nums ${c.text}`}>
+            {percentage.toFixed(1)}%
+          </div>
+          {(stats.condonedCount ?? 0) > 0 && stats.adjustedPercentage !== undefined && (
+            <div className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 tabular-nums">
+              Adj: {stats.adjustedPercentage.toFixed(1)}%
+            </div>
+          )}
         </div>
       </div>
 
