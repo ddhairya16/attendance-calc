@@ -75,6 +75,7 @@ export function registerAllIpcHandlers() {
   const { registerGradingHandlers } = loadDistMain('main/ipc/grading.js')
   const { registerPlannerHandlers } = loadDistMain('main/ipc/planner.js')
   const { registerCondonationHandlers } = loadDistMain('main/ipc/condonation.js')
+  const { registerNotesHandlers } = loadDistMain('main/ipc/notes.js')
   const { registerMiscHandlers } = loadDistMain('main/ipc/misc.js')
 
   registerSemesterHandlers()
@@ -87,6 +88,7 @@ export function registerAllIpcHandlers() {
   registerGradingHandlers()
   registerPlannerHandlers()
   registerCondonationHandlers()
+  registerNotesHandlers()
   registerMiscHandlers()
 }
 

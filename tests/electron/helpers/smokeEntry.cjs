@@ -78,6 +78,29 @@ app.on('browser-window-created', (_event, win) => {
         await api.settings.setTheme('dark');
         const theme = await api.settings.getTheme();
 
+        window.__xssExecuted = false;
+        const createdNote = await api.notes.create({
+          title: 'Smoke Note',
+          content: '# Heading\\n\\n<script>window.__xssExecuted = true;</script>\\n\\n[bad](javascript:alert(1))',
+          subject_id: sub.id,
+        });
+        const foundNotes = await api.notes.search('Smoke Note');
+
+        // Navigate UI to Notes library & Note editor in real BrowserWindow
+        window.dispatchEvent(new CustomEvent('attendance-changed'));
+        window.location.hash = '#/notes';
+        let notesUiText = '';
+        for (let i = 0; i < 20; i++) {
+          await new Promise((r) => setTimeout(r, 100));
+          notesUiText = document.body.innerText || '';
+          if (notesUiText.includes('Smoke Note')) break;
+        }
+        window.location.hash = '#/notes/' + createdNote.id;
+        for (let i = 0; i < 20; i++) {
+          await new Promise((r) => setTimeout(r, 100));
+          if ((document.body.innerText || '').includes('Heading')) break;
+        }
+
         return {
           namespaces,
           sandboxed,
@@ -91,6 +114,10 @@ app.on('browser-window-created', (_event, win) => {
           subjectName: subjects[0] && subjects[0].name,
           overallPct: overall && overall.percentage,
           theme,
+          noteId: createdNote.id,
+          noteSearchCount: foundNotes.length,
+          notesUiRendered: notesUiText.includes('Smoke Note'),
+          xssExecuted: window.__xssExecuted === true,
           pageErrors: window.__smokeErrors || [],
         };
       })()`)

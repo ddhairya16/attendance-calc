@@ -55,6 +55,7 @@ test('launches real hidden BrowserWindow with sandbox/contextIsolation, verifies
       'events',
       'grading',
       'holidays',
+      'notes',
       'occurrences',
       'semester',
       'settings',
@@ -71,6 +72,10 @@ test('launches real hidden BrowserWindow with sandbox/contextIsolation, verifies
     assert.equal(result.subjectName, 'Smoke Subject')
     assert.equal(result.overallPct, 100)
     assert.equal(result.theme, 'dark')
+    assert.ok(result.noteId > 0)
+    assert.equal(result.noteSearchCount, 1)
+    assert.equal(result.notesUiRendered, true)
+    assert.equal(result.xssExecuted, false)
     assert.deepEqual(result.consoleErrors, [], `Unexpected console errors: ${JSON.stringify(result.consoleErrors)}`)
     assert.deepEqual(result.pageErrors, [], `Unexpected page errors: ${JSON.stringify(result.pageErrors)}`)
     assert.deepEqual(result.pageFailures, [], `Unexpected page failures: ${JSON.stringify(result.pageFailures)}`)

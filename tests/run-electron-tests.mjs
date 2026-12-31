@@ -40,6 +40,7 @@ const TEST_FILES = [
   'tests/electron/holidayAndMidSemester.test.mjs',
   'tests/electron/plannerAndCalendar.test.mjs',
   'tests/electron/condonationAndDashboard.test.mjs',
+  'tests/electron/notes.test.mjs',
   'tests/electron/electronSmoke.test.mjs',
 ]
 

@@ -313,8 +313,14 @@ function assertCleanV2SchemaAndData(db, preStats) {
   const migrations = db.prepare(`SELECT version FROM schema_migrations ORDER BY version`).all()
   assert.deepEqual(
     migrations.map((m) => m.version),
-    [1, 2, 3, 4, 5, 6, 7]
+    [1, 2, 3, 4, 5, 6, 7, 8]
   )
+
+  const noteTables = new Set(
+    db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('notes', 'notes_fts')`).all().map((r) => r.name)
+  )
+  assert.ok(noteTables.has('notes'), 'Missing notes table')
+  assert.ok(noteTables.has('notes_fts'), 'Missing notes_fts virtual table')
 
   const profilesCount = db.prepare(`SELECT COUNT(*) as cnt FROM grading_profiles`).get().cnt
   assert.ok(profilesCount >= 4, 'Expected seeded universal grading profiles')
@@ -676,8 +682,8 @@ test('throws IncompatibleDatabaseVersionError when user_version is 999', () => {
   }
 })
 
-test('upgrades realistic full-schema v4, v5, and v6 databases cleanly to v7 and matches fresh v7 schema parity', () => {
-  for (const startVer of [4, 5, 6]) {
+test('upgrades realistic full-schema v4, v5, v6, and v7 databases cleanly to v8 and matches fresh v8 schema parity', () => {
+  for (const startVer of [4, 5, 6, 7]) {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), `att-mig-v${startVer}-v7-`))
     const dbPath = path.join(tempDir, `v${startVer}.db`)
     const db = createLegacyV0Db(dbPath)
