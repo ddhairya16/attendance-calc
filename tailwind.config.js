@@ -8,34 +8,37 @@ module.exports = {
         sans: ['Inter', 'system-ui', 'sans-serif'],
       },
       colors: {
-        // Neutral palette — Notion-like
-        surface: {
-          DEFAULT: '#ffffff',
-          dark: '#191919',
-        },
-        muted: '#f7f7f5',
-        border: '#e9e9e7',
-        text: {
-          primary: '#1a1a1a',
-          secondary: '#6b6b6b',
-          tertiary: '#9b9b9b',
-        },
+        // Warm Slate + Indigo semantic palette (backed by CSS custom properties)
+        canvas: 'var(--bg-canvas)',
+        surface: 'var(--bg-surface)',
+        elevated: 'var(--bg-elevated)',
         accent: {
-          DEFAULT: '#2563eb',
-          hover: '#1d4ed8',
+          DEFAULT: 'var(--accent)',
+          hover: 'var(--accent-hover)',
         },
         success: {
-          DEFAULT: '#16a34a',
-          light: '#dcfce7',
+          DEFAULT: '#059669',
+          light: '#d1fae5',
         },
         warning: {
-          DEFAULT: '#ca8a04',
-          light: '#fef9c3',
+          DEFAULT: '#d97706',
+          light: '#fef3c7',
         },
         danger: {
           DEFAULT: '#dc2626',
           light: '#fee2e2',
         },
+      },
+      textColor: {
+        primary: 'var(--text-primary)',
+        secondary: 'var(--text-secondary)',
+        muted: 'var(--text-muted)',
+      },
+      borderColor: {
+        subtle: 'var(--border-subtle)',
+      },
+      divideColor: {
+        subtle: 'var(--border-subtle)',
       },
       borderRadius: {
         DEFAULT: '8px',

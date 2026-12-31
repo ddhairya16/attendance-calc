@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react'
-import { Outlet, NavLink, useLocation } from 'react-router-dom'
+import { Outlet, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import type { Semester } from '../../shared/types'
 import { clearUndoHistory } from '../utils/undoRedo'
 import NewSemesterModal from './NewSemesterModal'
@@ -9,9 +9,9 @@ import {
   IconCalendarCheck,
   IconShieldCheck,
   IconBookOpen,
-  IconCalendarDays,
   IconCalendar,
   IconHistory,
+  IconListTodo,
   IconSettings,
   IconSun,
   IconMoon,
@@ -29,15 +29,16 @@ const navItems = [
   { to: '/', label: 'Dashboard', Icon: IconDashboard, exact: true },
   { to: '/today', label: 'Today', Icon: IconCalendarCheck },
   { to: '/bunk', label: 'Can I Bunk?', Icon: IconShieldCheck },
-  { to: '/subjects', label: 'Subjects', Icon: IconBookOpen },
-  { to: '/timetable', label: 'Timetable', Icon: IconCalendarDays },
+  { to: '/academics', label: 'Academics', Icon: IconBookOpen },
   { to: '/calendar', label: 'Calendar', Icon: IconCalendar },
+  { to: '/tasks', label: 'Tasks & Revision', Icon: IconListTodo },
   { to: '/history', label: 'History', Icon: IconHistory },
   { to: '/settings', label: 'Settings', Icon: IconSettings },
 ]
 
 export default function Layout({ theme, onThemeChange }: LayoutProps) {
   const location = useLocation()
+  const navigate = useNavigate()
   const [activeSemester, setActiveSemester] = useState<Semester | null>(null)
   const [semesters, setSemesters] = useState<Semester[]>([])
   const [dropdownOpen, setDropdownOpen] = useState(false)
@@ -127,6 +128,13 @@ export default function Layout({ theme, onThemeChange }: LayoutProps) {
     }
   }
 
+  const activeSemesters = semesters.filter((s) => s.is_archived !== 1)
+  const archivedSemestersCount = semesters.filter((s) => s.is_archived === 1).length
+  const isAcademicsRoute =
+    location.pathname.startsWith('/academics') ||
+    location.pathname.startsWith('/subjects') ||
+    location.pathname.startsWith('/timetable')
+
   return (
     <div className="flex h-screen overflow-hidden bg-[#f8fafc] dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100">
       {/* Sidebar */}
@@ -197,34 +205,40 @@ export default function Layout({ theme, onThemeChange }: LayoutProps) {
                   aria-label="Switch semester"
                   className="max-h-56 overflow-y-auto px-1.5 space-y-0.5"
                 >
-                  {semesters.map((sem) => {
-                    const isActive = activeSemester?.id === sem.id
-                    return (
-                      <button
-                        key={sem.id}
-                        type="button"
-                        role="option"
-                        aria-selected={isActive}
-                        disabled={switchingId !== null}
-                        onClick={() => void handleSelectSemester(sem)}
-                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-                          isActive
-                            ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'
-                            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1a1f2e]'
-                        }`}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-medium truncate">{sem.name}</div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
-                            {sem.start_date} → {sem.end_date} · {sem.requirement}%
+                  {activeSemesters.length === 0 ? (
+                    <div className="px-2.5 py-2 text-xs text-slate-500 dark:text-slate-400">
+                      No active semesters
+                    </div>
+                  ) : (
+                    activeSemesters.map((sem) => {
+                      const isActive = activeSemester?.id === sem.id
+                      return (
+                        <button
+                          key={sem.id}
+                          type="button"
+                          role="option"
+                          aria-selected={isActive}
+                          disabled={switchingId !== null}
+                          onClick={() => void handleSelectSemester(sem)}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                            isActive
+                              ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'
+                              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1a1f2e]'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-medium truncate">{sem.name}</div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                              {sem.start_date} → {sem.end_date} · {sem.requirement}%
+                            </div>
                           </div>
-                        </div>
-                        {isActive && <IconCheck size={13} className="flex-shrink-0" />}
-                      </button>
-                    )
-                  })}
+                          {isActive && <IconCheck size={13} className="flex-shrink-0" />}
+                        </button>
+                      )
+                    })
+                  )}
                 </div>
-                <div className="mt-1.5 pt-1.5 px-1.5 border-t border-slate-100 dark:border-white/[0.06]">
+                <div className="mt-1.5 pt-1.5 px-1.5 border-t border-slate-100 dark:border-white/[0.06] space-y-0.5">
                   <button
                     type="button"
                     disabled={switchingId !== null}
@@ -237,6 +251,18 @@ export default function Layout({ theme, onThemeChange }: LayoutProps) {
                     <IconPlusCircle size={14} />
                     <span>New Semester</span>
                   </button>
+                  {archivedSemestersCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDropdownOpen(false)
+                        navigate('/settings')
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1a1f2e] hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+                    >
+                      <span>Archived semesters ({archivedSemestersCount}) — Settings</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -250,12 +276,15 @@ export default function Layout({ theme, onThemeChange }: LayoutProps) {
               key={to}
               to={to}
               end={exact}
-              className={({ isActive }) =>
-                `flex items-center gap-2.5 px-3 py-2 text-sm rounded-lg transition-colors duration-150 ` +
-                (isActive
-                  ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-medium'
-                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-[#1a1f2e] hover:text-slate-900 dark:hover:text-slate-100')
-              }
+              className={({ isActive }) => {
+                const active = isActive || (to === '/academics' && isAcademicsRoute)
+                return (
+                  `flex items-center gap-2.5 px-3 py-2 text-sm rounded-lg transition-colors duration-150 ` +
+                  (active
+                    ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-medium'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-[#1a1f2e] hover:text-slate-900 dark:hover:text-slate-100')
+                )
+              }}
             >
               <Icon size={16} className="flex-shrink-0" />
               <span className="truncate">{label}</span>

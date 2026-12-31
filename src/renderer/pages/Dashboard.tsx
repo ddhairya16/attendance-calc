@@ -11,9 +11,11 @@ import type {
 import ChapterRatingControl, { getChapterRatingMeta } from '../components/ChapterRatingControl'
 import { toast } from '../components/Toast'
 import {
+  IconAlertTriangle,
   IconBookMarked,
   IconChevronRight,
   IconFlame,
+  IconRefresh,
   IconShieldCheck,
   IconSparkles,
   IconTarget,
@@ -86,6 +88,7 @@ export default function Dashboard() {
   const [updatingChapterId, setUpdatingChapterId] = useState<number | null>(null)
   const [todayStr, setTodayStr] = useState(() => toLocalDateStr(new Date()))
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const todayRef = useRef(todayStr)
   const reqIdRef = useRef(0)
   const mountedRef = useRef(true)
@@ -100,6 +103,7 @@ export default function Dashboard() {
 
   const load = useCallback(async () => {
     const reqId = ++reqIdRef.current
+    setLoadError(null)
     try {
       const [ov, subs, sem, hols, focus, chapters] = await Promise.all([
         window.api.attendance.getOverallStats(),
@@ -120,9 +124,10 @@ export default function Dashboard() {
           .sort((a, b) => (a.rating ?? 99) - (b.rating ?? 99))
       )
       setAllChapters(chapters)
-    } catch {
+      setLoadError(null)
+    } catch (err) {
       if (mountedRef.current && reqId === reqIdRef.current) {
-        toast('Failed to load dashboard data', 'error')
+        setLoadError(err instanceof Error ? err.message : 'Failed to load dashboard data')
       }
     } finally {
       if (mountedRef.current && reqId === reqIdRef.current) {
@@ -259,7 +264,7 @@ export default function Dashboard() {
       notStartedYet,
       startsInDays,
       mustAttend: overall?.lecturesNeeded ?? 0,
-      canMiss: Math.max(0, overall?.safeBunks ?? 0),
+      canMiss: overall?.safeBunks === -1 ? -1 : Math.max(0, overall?.safeBunks ?? 0),
     }
   })()
 
@@ -267,6 +272,35 @@ export default function Dashboard() {
     return (
       <div className="flex items-center justify-center h-full text-sm text-slate-500 dark:text-slate-400">
         Loading…
+      </div>
+    )
+  }
+
+  if (loadError && !overall && !semester && subjects.length === 0) {
+    return (
+      <div className="p-6 max-w-5xl mx-auto">
+        <div className="card p-6 text-center max-w-md mx-auto mt-8">
+          <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 ring-1 ring-inset ring-red-200/70 dark:bg-red-500/15 dark:text-red-400 dark:ring-red-500/20 flex items-center justify-center mx-auto mb-3">
+            <IconAlertTriangle size={20} />
+          </div>
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Could not load dashboard
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4 break-words">
+            {loadError}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true)
+              void load()
+            }}
+            className="btn-primary text-xs"
+          >
+            <IconRefresh size={13} />
+            Retry
+          </button>
+        </div>
       </div>
     )
   }
@@ -282,6 +316,22 @@ export default function Dashboard() {
 
   return (
     <div className="p-6 max-w-5xl mx-auto space-y-6">
+      {loadError && (
+        <div className="rounded-xl border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-red-700 dark:text-red-300 min-w-0">
+            <IconAlertTriangle size={15} className="flex-shrink-0" />
+            <span className="truncate">{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="btn-secondary text-xs py-1 px-2.5 flex-shrink-0"
+          >
+            <IconRefresh size={12} />
+            Retry
+          </button>
+        </div>
+      )}
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
@@ -353,12 +403,12 @@ export default function Dashboard() {
                   </div>
                   <div
                     className={`text-lg font-bold tabular-nums mt-0.5 ${
-                      overall.safeBunks > 0
+                      overall.safeBunks > 0 || overall.safeBunks === -1
                         ? 'text-emerald-600 dark:text-emerald-400'
                         : 'text-slate-900 dark:text-slate-100'
                     }`}
                   >
-                    {overall.safeBunks}
+                    {overall.safeBunks === -1 ? '∞' : overall.safeBunks}
                   </div>
                 </div>
 
@@ -426,6 +476,12 @@ export default function Dashboard() {
                         more consecutive lecture
                         {semesterProgress.mustAttend !== 1 ? 's' : ''} to reach{' '}
                         <strong className="text-slate-800 dark:text-slate-200">{reqPct}%</strong>.
+                      </span>
+                    ) : semesterProgress.canMiss === -1 ? (
+                      <span>
+                        On track above{' '}
+                        <strong className="text-slate-800 dark:text-slate-200">{reqPct}%</strong> —
+                        unlimited safe bunks remaining.
                       </span>
                     ) : (
                       <span>
@@ -509,7 +565,7 @@ export default function Dashboard() {
             {subjects.length > 0 && (
               <button
                 type="button"
-                onClick={() => navigate('/subjects')}
+                onClick={() => navigate('/academics')}
                 className="btn-secondary text-xs flex-shrink-0"
               >
                 Open Subjects
@@ -564,16 +620,18 @@ export default function Dashboard() {
 
       {/* Subject Health Grid */}
       {subjects.length === 0 ? (
-        <div className="border border-dashed border-slate-200 dark:border-white/[0.1] rounded-xl p-8 text-center bg-white/50 dark:bg-[#13161f]/40">
-          <p className="text-sm text-slate-500 dark:text-slate-400">No subjects yet.</p>
-          <button
-            type="button"
-            onClick={() => navigate('/subjects')}
-            className="mt-3 text-sm font-medium text-[#4f46e5] dark:text-indigo-400 hover:underline"
-          >
-            Add subjects →
-          </button>
-        </div>
+        !loadError && (
+          <div className="border border-dashed border-slate-200 dark:border-white/[0.1] rounded-xl p-8 text-center bg-white/50 dark:bg-[#13161f]/40">
+            <p className="text-sm text-slate-500 dark:text-slate-400">No subjects yet.</p>
+            <button
+              type="button"
+              onClick={() => navigate('/academics')}
+              className="mt-3 text-sm font-medium text-[#4f46e5] dark:text-indigo-400 hover:underline"
+            >
+              Add subjects →
+            </button>
+          </div>
+        )
       ) : (
         <section>
           <div className="flex items-center justify-between mb-3">
@@ -582,7 +640,7 @@ export default function Dashboard() {
             </h2>
             <button
               type="button"
-              onClick={() => navigate('/subjects')}
+              onClick={() => navigate('/academics')}
               className="text-xs font-medium text-[#4f46e5] dark:text-indigo-400 hover:underline"
             >
               Manage subjects →
@@ -593,7 +651,7 @@ export default function Dashboard() {
               <SubjectCard
                 key={s.subject.id}
                 stats={s}
-                requirement={reqPct}
+                requirement={s.requirement ?? reqPct}
                 chapterSummary={chapterSummaryBySubject.get(s.subject.id)}
                 onClick={() => navigate(`/subjects/${s.subject.id}`)}
               />
@@ -640,7 +698,9 @@ function SubjectCard({
     total === 0
       ? 'No classes yet'
       : status === 'green'
-      ? `${safeBunks} safe bunk${safeBunks !== 1 ? 's' : ''}`
+      ? safeBunks === -1
+        ? '∞ safe bunks'
+        : `${safeBunks} safe bunk${safeBunks !== 1 ? 's' : ''}`
       : lecturesNeeded === -1
       ? '100% unreachable'
       : `Need ${lecturesNeeded} more`
@@ -669,6 +729,16 @@ function SubjectCard({
       cls: 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15',
     }
   })()
+
+  const shortComponents = (stats.componentStats ?? []).filter((comp) => {
+    if (comp.total <= 0) return false
+    const compReq = comp.requirement ?? requirement
+    return (
+      comp.status === 'red' ||
+      comp.status === 'yellow' ||
+      (compReq > 0 && comp.percentage + 1e-9 < compReq)
+    )
+  })
 
   return (
     <button
@@ -705,6 +775,19 @@ function SubjectCard({
           <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${chapterBadge.cls}`}>
             {chapterBadge.text}
           </span>
+          {shortComponents.map((comp) => {
+            const compReq = comp.requirement ?? requirement
+            const badgeCls = comp.status === 'red' ? 'status-red' : 'status-yellow'
+            return (
+              <span
+                key={comp.type}
+                className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full font-medium tabular-nums ${badgeCls}`}
+              >
+                <IconAlertTriangle size={11} />
+                {comp.type} {comp.percentage.toFixed(0)}% (&lt; {compReq}%)
+              </span>
+            )
+          })}
         </div>
         <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
           Req. {requirement}%

@@ -1,11 +1,23 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react'
-import type { TimetableSlot, Subject, DayOfWeek, ComponentType } from '../../shared/types'
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react'
+import { toLocalDateStr } from '../../shared/dateUtils'
+import type {
+  AttendanceStatus,
+  ClassOccurrence,
+  Semester,
+  TimetableSlot,
+  Subject,
+  DayOfWeek,
+  ComponentType,
+  TimetableApplyMode,
+} from '../../shared/types'
+import AddOccurrenceModal from '../components/AddOccurrenceModal'
 import ConfirmModal from '../components/ConfirmModal'
 import { toast } from '../components/Toast'
 import {
   IconPlus,
   IconPencil,
   IconCopy,
+  IconRefresh,
   IconTrash,
   IconAlertTriangle,
 } from '../components/Icons'
@@ -73,37 +85,124 @@ function firstEnabledType(subject: Subject | undefined): ComponentType {
   return 'Lecture'
 }
 
+function formatIpcError(err: unknown, fallback: string): string {
+  if (!(err instanceof Error)) return fallback
+  return (
+    err.message.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim() ||
+    fallback
+  )
+}
+
 export default function TimetablePage() {
+  const [activeSemester, setActiveSemester] = useState<Semester | null>(null)
   const [slots, setSlots] = useState<TimetableSlot[]>([])
+  const [occurrences, setOccurrences] = useState<ClassOccurrence[]>([])
   const [subjects, setSubjects] = useState<Subject[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [activatingTracking, setActivatingTracking] = useState(false)
   const [viewMode, setViewMode] = useState<'day' | 'week'>('day')
   const [activeDay, setActiveDay] = useState<DayOfWeek>('Mon')
   const [showForm, setShowForm] = useState(false)
+  const [addOccOpen, setAddOccOpen] = useState(false)
+  const [deleteOccTarget, setDeleteOccTarget] = useState<ClassOccurrence | null>(null)
+  const [deleteOccPrompt, setDeleteOccPrompt] = useState<{
+    occ: ClassOccurrence
+    existingStatus: AttendanceStatus
+    existingAutoMarked: number
+  } | null>(null)
+  const [deletingOcc, setDeletingOcc] = useState(false)
   const [form, setForm] = useState<SlotForm>(EMPTY_FORM('Mon'))
   const [editId, setEditId] = useState<number | null>(null)
+  const [applyMode, setApplyMode] = useState<TimetableApplyMode>('next_day')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [busySlotId, setBusySlotId] = useState<number | null>(null)
   const [copyTarget, setCopyTarget] = useState<DayOfWeek>('Tue')
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null)
+  const [deleteApplyMode, setDeleteApplyMode] = useState<TimetableApplyMode>('next_day')
   const [confirmCopyOpen, setConfirmCopyOpen] = useState(false)
   const [copying, setCopying] = useState(false)
+  const todayStr = toLocalDateStr(new Date())
+
+  const deleteSlotCancelRef = useRef<HTMLButtonElement>(null)
+  const deleteSlotPrevFocusRef = useRef<HTMLElement | null>(null)
+  const busySlotIdRef = useRef(busySlotId)
+  busySlotIdRef.current = busySlotId
+
+  const deleteOccCancelRef = useRef<HTMLButtonElement>(null)
+  const deleteOccPrevFocusRef = useRef<HTMLElement | null>(null)
+  const deletingOccRef = useRef(deletingOcc)
+  deletingOccRef.current = deletingOcc
 
   const load = useCallback(async () => {
+    setLoadError(null)
     try {
-      const [sl, subs] = await Promise.all([
+      const [sem, sl, subs, occs] = await Promise.all([
+        window.api.semester.getActive(),
         window.api.timetable.getAll(),
         window.api.subjects.getAll(),
+        window.api.occurrences.getAll(),
       ])
+      setActiveSemester(sem)
       setSlots(sl)
       setSubjects(subs)
-    } catch {
-      toast('Failed to load timetable', 'error')
+      setOccurrences(occs)
+      setLoadError(null)
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to load timetable')
     } finally {
       setLoading(false)
     }
   }, [])
+
+  useEffect(() => {
+    if (confirmDeleteId === null) return
+    deleteSlotPrevFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const rafId = requestAnimationFrame(() => {
+      deleteSlotCancelRef.current?.focus()
+    })
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && busySlotIdRef.current === null) {
+        e.preventDefault()
+        setConfirmDeleteId(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      cancelAnimationFrame(rafId)
+      window.removeEventListener('keydown', onKeyDown)
+      if (deleteSlotPrevFocusRef.current?.isConnected) {
+        deleteSlotPrevFocusRef.current.focus()
+      }
+      deleteSlotPrevFocusRef.current = null
+    }
+  }, [confirmDeleteId])
+
+  useEffect(() => {
+    if (!deleteOccPrompt) return
+    deleteOccPrevFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const rafId = requestAnimationFrame(() => {
+      deleteOccCancelRef.current?.focus()
+    })
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deletingOccRef.current) {
+        e.preventDefault()
+        setDeleteOccPrompt(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      cancelAnimationFrame(rafId)
+      window.removeEventListener('keydown', onKeyDown)
+      if (deleteOccPrevFocusRef.current?.isConnected) {
+        deleteOccPrevFocusRef.current.focus()
+      }
+      deleteOccPrevFocusRef.current = null
+    }
+  }, [deleteOccPrompt])
 
   useEffect(() => {
     void load()
@@ -156,6 +255,7 @@ export default function TimetablePage() {
       type: firstEnabledType(defaultSub),
     })
     setEditId(null)
+    setApplyMode('next_day')
     setError('')
     setShowForm(true)
   }
@@ -169,6 +269,7 @@ export default function TimetablePage() {
       end_time: slot.end_time,
     })
     setEditId(slot.id)
+    setApplyMode('next_day')
     setError('')
     setShowForm(true)
   }
@@ -191,7 +292,7 @@ export default function TimetablePage() {
     setError('')
     try {
       if (editId !== null) {
-        await window.api.timetable.update(editId, form)
+        await window.api.timetable.update(editId, form, applyMode)
         toast('Slot updated', 'success')
       } else {
         await window.api.timetable.create(form)
@@ -203,7 +304,7 @@ export default function TimetablePage() {
       await load()
       window.dispatchEvent(new CustomEvent('attendance-changed'))
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Save failed')
+      setError(formatIpcError(e, 'Save failed'))
     } finally {
       setSaving(false)
     }
@@ -213,19 +314,47 @@ export default function TimetablePage() {
     if (confirmDeleteId === null) return
     setBusySlotId(confirmDeleteId)
     try {
-      await window.api.timetable.delete(confirmDeleteId)
+      const res = await window.api.timetable.delete(confirmDeleteId, deleteApplyMode)
       if (editId === confirmDeleteId) {
         setShowForm(false)
         setEditId(null)
       }
-      toast('Slot deleted', 'success')
+      if (res.archived === true) {
+        toast('Slot archived — historical attendance preserved', 'info')
+      } else {
+        toast('Slot deleted', 'success')
+      }
       setConfirmDeleteId(null)
       await load()
       window.dispatchEvent(new CustomEvent('attendance-changed'))
-    } catch {
-      toast('Failed to delete slot', 'error')
+    } catch (e) {
+      toast(formatIpcError(e, 'Failed to delete slot'), 'error')
     } finally {
       setBusySlotId(null)
+    }
+  }
+
+  const handleActivateTracking = async (runBackfill: boolean) => {
+    if (!activeSemester || activatingTracking) return
+    setActivatingTracking(true)
+    try {
+      const res = await window.api.semester.activateTracking(activeSemester.id, runBackfill)
+      if (runBackfill) {
+        toast(
+          res.markedCount > 0
+            ? `Tracking started — backfilled ${res.markedCount} class${res.markedCount !== 1 ? 'es' : ''}`
+            : 'Tracking started from semester start',
+          'success'
+        )
+      } else {
+        toast('Tracking started from today', 'success')
+      }
+      await load()
+      window.dispatchEvent(new CustomEvent('attendance-changed'))
+    } catch (e) {
+      toast(formatIpcError(e, 'Failed to activate tracking'), 'error')
+    } finally {
+      setActivatingTracking(false)
     }
   }
 
@@ -270,8 +399,90 @@ export default function TimetablePage() {
     )
   }
 
+  if (loadError && slots.length === 0 && subjects.length === 0 && occurrences.length === 0) {
+    return (
+      <div className="p-6 max-w-3xl mx-auto">
+        <div className="card p-6 text-center max-w-md mx-auto mt-8">
+          <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 ring-1 ring-inset ring-red-200/70 dark:bg-red-500/15 dark:text-red-400 dark:ring-red-500/20 flex items-center justify-center mx-auto mb-3">
+            <IconAlertTriangle size={20} />
+          </div>
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Could not load timetable
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4 break-words">
+            {loadError}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true)
+              void load()
+            }}
+            className="btn-primary text-xs"
+          >
+            <IconRefresh size={13} />
+            Retry
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className={`p-6 mx-auto ${viewMode === 'week' ? 'max-w-6xl' : 'max-w-3xl'}`}>
+      {loadError && (
+        <div className="mb-4 rounded-xl border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-red-700 dark:text-red-300 min-w-0">
+            <IconAlertTriangle size={15} className="flex-shrink-0" />
+            <span className="truncate">{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="btn-secondary text-xs py-1 px-2.5 flex-shrink-0"
+          >
+            <IconRefresh size={12} />
+            Retry
+          </button>
+        </div>
+      )}
+
+      {activeSemester?.auto_backfill_pending === 1 && (
+        <div className="mb-5 rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <IconAlertTriangle
+              size={16}
+              className="text-amber-600 dark:text-amber-400 mt-0.5 flex-shrink-0"
+            />
+            <div className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+              <div className="font-semibold">
+                Historical backfill is paused for &ldquo;{activeSemester.name}&rdquo;
+              </div>
+              <div className="mt-0.5">
+                Finish configuring your timetable slots and holidays, then choose when auto-attendance should begin.
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+            <button
+              type="button"
+              disabled={activatingTracking}
+              onClick={() => void handleActivateTracking(false)}
+              className="btn-secondary text-xs"
+            >
+              Start From Today Instead
+            </button>
+            <button
+              type="button"
+              disabled={activatingTracking}
+              onClick={() => void handleActivateTracking(true)}
+              className="btn-primary text-xs"
+            >
+              {activatingTracking ? 'Activating…' : 'Backfill History & Start Tracking'}
+            </button>
+          </div>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
@@ -299,6 +510,14 @@ export default function TimetablePage() {
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            onClick={() => setAddOccOpen(true)}
+            className="btn-secondary text-sm"
+          >
+            <IconPlus size={15} />
+            Extra / Rescheduled
+          </button>
           <button type="button" onClick={() => openAdd()} className="btn-primary text-sm">
             <IconPlus size={15} />
             Add slot
@@ -419,6 +638,44 @@ export default function TimetablePage() {
             </div>
           </div>
 
+          {editId !== null && (
+            <div className="mt-3">
+              <span className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                Effective date
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {(
+                  [
+                    { value: 'next_day', label: 'Apply starting tomorrow (recommended)' },
+                    { value: 'today', label: 'Apply starting today' },
+                  ] as const
+                ).map((opt) => (
+                  <label
+                    key={opt.value}
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                      applyMode === opt.value
+                        ? 'border-[#4f46e5] bg-indigo-50/70 text-[#4f46e5] dark:border-[#6366f1] dark:bg-indigo-500/15 dark:text-indigo-300 font-medium'
+                        : 'border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0b0d12] text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="timetable-apply-mode"
+                      value={opt.value}
+                      checked={applyMode === opt.value}
+                      onChange={() => {
+                        setApplyMode(opt.value)
+                        if (error) setError('')
+                      }}
+                      className="sr-only"
+                    />
+                    <span>{opt.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
           {componentMismatch && selectedSubject && (
             <div className="flex items-center gap-2 mt-3 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20 rounded-lg px-3 py-2">
               <IconAlertTriangle size={14} className="flex-shrink-0" />
@@ -489,6 +746,7 @@ export default function TimetablePage() {
                   <div className="space-y-2">
                     {list.map((slot) => {
                       const isOverlap = dayOverlaps.has(slot.id)
+                      const isFutureStart = !!slot.effective_from && slot.effective_from > todayStr
                       return (
                         <button
                           type="button"
@@ -509,7 +767,7 @@ export default function TimetablePage() {
                           <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate mt-0.5">
                             {slot.subject_name}
                           </div>
-                          <div className="flex items-center justify-between mt-1">
+                          <div className="flex items-center justify-between gap-1 mt-1">
                             <span className="text-[10px] text-slate-500 dark:text-slate-400">
                               {slot.type}
                             </span>
@@ -519,6 +777,13 @@ export default function TimetablePage() {
                               </span>
                             )}
                           </div>
+                          {isFutureStart && (
+                            <div className="mt-1">
+                              <span className="inline-block text-[10px] font-medium text-indigo-600 dark:text-indigo-400">
+                                Starts {slot.effective_from}
+                              </span>
+                            </div>
+                          )}
                         </button>
                       )
                     })}
@@ -587,6 +852,7 @@ export default function TimetablePage() {
               {daySlots.map((slot) => {
                 const isOverlap = activeOverlaps.has(slot.id)
                 const isBusy = busySlotId === slot.id
+                const isFutureStart = !!slot.effective_from && slot.effective_from > todayStr
                 return (
                   <div
                     key={slot.id}
@@ -598,10 +864,15 @@ export default function TimetablePage() {
                       {fmt12(slot.start_time)} – {fmt12(slot.end_time)}
                     </div>
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
                           {slot.subject_name}
                         </span>
+                        {isFutureStart && (
+                          <span className="badge bg-indigo-50 text-indigo-700 border border-indigo-200/70 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/25 text-[10px]">
+                            Starts {slot.effective_from}
+                          </span>
+                        )}
                         {isOverlap && (
                           <span className="badge status-yellow text-[10px]">Overlap</span>
                         )}
@@ -630,7 +901,10 @@ export default function TimetablePage() {
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => setConfirmDeleteId(slot.id)}
+                        onClick={() => {
+                          setDeleteApplyMode('next_day')
+                          setConfirmDeleteId(slot.id)
+                        }}
                         title="Delete slot"
                         className="p-1.5 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors"
                       >
@@ -673,16 +947,172 @@ export default function TimetablePage() {
         </>
       )}
 
-      <ConfirmModal
-        open={confirmDeleteId !== null}
-        title="Delete timetable slot?"
-        message="Delete this scheduled slot? Existing attendance records linked to this slot will also be removed."
-        confirmLabel="Delete slot"
-        variant="danger"
-        loading={busySlotId !== null}
-        onConfirm={() => void handleDelete()}
-        onCancel={() => setConfirmDeleteId(null)}
-      />
+      {/* Dated Extra & Rescheduled Classes */}
+      <div className="mt-8 pt-6 border-t border-slate-200/80 dark:border-white/[0.08]">
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Dated Classes (Extra &amp; Rescheduled)
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              One-off classes integrated with attendance and history. Deleting a rescheduled class never reverses displaced slot cancellations.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAddOccOpen(true)}
+            className="btn-secondary text-xs flex-shrink-0"
+          >
+            <IconPlus size={13} />
+            Add dated class
+          </button>
+        </div>
+
+        {occurrences.length === 0 ? (
+          <div className="border border-dashed border-slate-200 dark:border-white/[0.1] rounded-xl p-6 text-center bg-white/50 dark:bg-[#13161f]/40">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              No extra or rescheduled classes scheduled yet.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {occurrences.map((occ) => (
+              <div
+                key={occ.id}
+                className="card px-4 py-3 flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                      {occ.subject_name}
+                    </span>
+                    <span className="badge bg-indigo-50 text-indigo-700 border border-indigo-200/70 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/25 text-[10px] uppercase tracking-wider">
+                      {occ.kind}
+                    </span>
+                    <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      {occ.date} · {fmt12(occ.start_time)} – {fmt12(occ.end_time)} · {occ.slot_type}
+                    </span>
+                  </div>
+                  {(occ.replaces_date || occ.notes) && (
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {occ.replaces_date ? `Replaces slot on ${occ.replaces_date}` : ''}
+                      {occ.replaces_date && occ.notes ? ' · ' : ''}
+                      {occ.notes ?? ''}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={deletingOcc}
+                  onClick={() => setDeleteOccTarget(occ)}
+                  title="Delete dated class"
+                  className="p-1.5 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors flex-shrink-0"
+                >
+                  <IconTrash size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {confirmDeleteId !== null && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 dark:bg-[#0b0d12]/75 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-slot-modal-title"
+          onClick={() => {
+            if (busySlotId === null) setConfirmDeleteId(null)
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-xl bg-white dark:bg-[#13161f] border border-slate-200/80 dark:border-white/[0.08] shadow-2xl shadow-slate-900/10 dark:shadow-black/50 p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3.5">
+              <div className="mt-0.5 flex-shrink-0 w-9 h-9 rounded-xl flex items-center justify-center ring-1 ring-inset bg-red-50 text-red-600 ring-red-200/70 dark:bg-red-500/15 dark:text-red-400 dark:ring-red-500/20">
+                <IconAlertTriangle size={18} />
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3
+                  id="delete-slot-modal-title"
+                  className="text-sm font-semibold text-slate-900 dark:text-slate-100 tracking-tight"
+                >
+                  Delete timetable slot?
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1.5 leading-relaxed">
+                  Slots with existing attendance records are archived so your history is preserved. Choose when to stop this slot:
+                </p>
+
+                <div className="mt-3 space-y-2">
+                  {(
+                    [
+                      {
+                        value: 'next_day' as const,
+                        label: 'Stop starting tomorrow',
+                        desc: "Keeps today's class intact and ends the slot after today.",
+                      },
+                      {
+                        value: 'today' as const,
+                        label: 'Remove starting today',
+                        desc: 'Ends the slot immediately (including today).',
+                      },
+                    ]
+                  ).map((opt) => (
+                    <label
+                      key={opt.value}
+                      className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                        deleteApplyMode === opt.value
+                          ? 'border-[#4f46e5] bg-indigo-50/70 dark:border-[#6366f1] dark:bg-indigo-500/15'
+                          : 'border-slate-200 dark:border-white/[0.08] bg-slate-50/60 dark:bg-[#0b0d12]/60'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="delete-slot-apply-mode"
+                        value={opt.value}
+                        checked={deleteApplyMode === opt.value}
+                        disabled={busySlotId !== null}
+                        onChange={() => setDeleteApplyMode(opt.value)}
+                        className="mt-0.5 text-[#4f46e5]"
+                      />
+                      <div>
+                        <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                          {opt.label}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {opt.desc}
+                        </div>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 mt-5 pt-3 border-t border-slate-100 dark:border-white/[0.06]">
+              <button
+                ref={deleteSlotCancelRef}
+                type="button"
+                disabled={busySlotId !== null}
+                onClick={() => setConfirmDeleteId(null)}
+                className="btn-secondary text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busySlotId !== null}
+                onClick={() => void handleDelete()}
+                className="btn-danger text-xs"
+              >
+                {busySlotId !== null ? 'Working…' : 'Delete slot'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <ConfirmModal
         open={confirmCopyOpen}
@@ -693,6 +1123,128 @@ export default function TimetablePage() {
         loading={copying}
         onConfirm={() => void handleCopyDay()}
         onCancel={() => setConfirmCopyOpen(false)}
+      />
+
+      <ConfirmModal
+        open={deleteOccTarget !== null}
+        title="Delete dated class?"
+        message={`Remove ${deleteOccTarget?.kind ?? ''} class for ${deleteOccTarget?.subject_name ?? ''} on ${deleteOccTarget?.date ?? ''}? Any displaced slot cancellation will remain as recorded.`}
+        confirmLabel="Continue"
+        variant="danger"
+        loading={deletingOcc}
+        onConfirm={async () => {
+          if (!deleteOccTarget) return
+          setDeletingOcc(true)
+          try {
+            const res = await window.api.occurrences.delete(deleteOccTarget.id)
+            if (!res.ok && res.requiresConfirmation) {
+              setDeleteOccPrompt({
+                occ: deleteOccTarget,
+                existingStatus: res.existingStatus,
+                existingAutoMarked: res.existingAutoMarked,
+              })
+              setDeleteOccTarget(null)
+              return
+            }
+            setDeleteOccTarget(null)
+            window.dispatchEvent(new CustomEvent('attendance-changed'))
+            toast('Dated class deleted', 'success')
+            await load()
+          } catch {
+            toast('Failed to delete dated class', 'error')
+          } finally {
+            setDeletingOcc(false)
+          }
+        }}
+        onCancel={() => setDeleteOccTarget(null)}
+      />
+
+      {deleteOccPrompt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 dark:bg-[#0b0d12]/75 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-occ-prompt-title"
+          onClick={() => {
+            if (!deletingOcc) setDeleteOccPrompt(null)
+          }}
+        >
+          <div
+            className="card w-full max-w-md p-5 shadow-xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3
+              id="delete-occ-prompt-title"
+              className="text-base font-semibold text-slate-900 dark:text-slate-100"
+            >
+              Dated class has attendance recorded
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              {deleteOccPrompt.occ.subject_name} on {deleteOccPrompt.occ.date} already has a{' '}
+              <strong>{deleteOccPrompt.existingStatus}</strong> attendance record (
+              {deleteOccPrompt.existingAutoMarked === 1 ? 'auto-marked' : 'manual'}). Choose how to
+              delete it:
+            </p>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={deletingOcc}
+                onClick={async () => {
+                  setDeletingOcc(true)
+                  try {
+                    await window.api.occurrences.delete(deleteOccPrompt.occ.id, 'preserve_snapshot')
+                    setDeleteOccPrompt(null)
+                    window.dispatchEvent(new CustomEvent('attendance-changed'))
+                    toast('Class deleted; attendance snapshot preserved', 'info')
+                    await load()
+                  } finally {
+                    setDeletingOcc(false)
+                  }
+                }}
+                className="btn-secondary text-xs justify-center"
+              >
+                Remove class &amp; preserve historical snapshot
+              </button>
+              <button
+                type="button"
+                disabled={deletingOcc}
+                onClick={async () => {
+                  setDeletingOcc(true)
+                  try {
+                    await window.api.occurrences.delete(
+                      deleteOccPrompt.occ.id,
+                      'delete_with_attendance'
+                    )
+                    setDeleteOccPrompt(null)
+                    window.dispatchEvent(new CustomEvent('attendance-changed'))
+                    toast('Class and its attendance record deleted', 'success')
+                    await load()
+                  } finally {
+                    setDeletingOcc(false)
+                  }
+                }}
+                className="btn-danger text-xs justify-center"
+              >
+                Delete class &amp; its attendance record
+              </button>
+              <button
+                ref={deleteOccCancelRef}
+                type="button"
+                disabled={deletingOcc}
+                onClick={() => setDeleteOccPrompt(null)}
+                className="text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 py-1.5"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <AddOccurrenceModal
+        open={addOccOpen}
+        onClose={() => setAddOccOpen(false)}
+        onCreated={() => void load()}
       />
     </div>
   )

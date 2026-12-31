@@ -1,8 +1,10 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { getLocalDayOfWeek, toLocalDateStr } from '../../shared/dateUtils'
-import { whatIfMiss } from '../../shared/attendanceMath'
+import { resolveComponentRequirement, whatIfMiss } from '../../shared/attendanceMath'
 import type {
   AttendanceStatus,
+  ClassOccurrence,
+  ComponentType,
   Semester,
   SubjectStats,
   TimetableSlot,
@@ -47,26 +49,39 @@ const RECORDED_STATUS_BADGE: Record<AttendanceStatus, { label: string; className
   holiday: { label: 'Already marked: Holiday', className: 'status-yellow' },
 }
 
+type SimClassItem = {
+  key: string
+  subject_id: number
+  subject_name?: string
+  type: ComponentType
+  start_time: string
+  end_time: string
+  slot_id: number | null
+  occurrence_id: number | null
+  occurrence_kind?: ClassOccurrence['kind']
+}
+
 type BunkRowItem =
   | {
       kind: 'unmarked'
-      slot: TimetableSlot
+      item: SimClassItem
       verdict: 'safe' | 'caution' | 'must'
       beforePct: number
       afterPct: number
+      targetReq: number
       noRecordsYet: boolean
     }
   | {
       kind: 'marked'
-      slot: TimetableSlot
+      item: SimClassItem
       recordedStatus: AttendanceStatus
     }
 
 export default function CanIBunk() {
-  const [todaySlots, setTodaySlots] = useState<TimetableSlot[]>([])
-  const [tomorrowSlots, setTomorrowSlots] = useState<TimetableSlot[]>([])
-  const [todayMarked, setTodayMarked] = useState<Map<number, AttendanceStatus>>(new Map())
-  const [tomorrowMarked, setTomorrowMarked] = useState<Map<number, AttendanceStatus>>(new Map())
+  const [todayItems, setTodayItems] = useState<SimClassItem[]>([])
+  const [tomorrowItems, setTomorrowItems] = useState<SimClassItem[]>([])
+  const [todayMarked, setTodayMarked] = useState<Map<string, AttendanceStatus>>(new Map())
+  const [tomorrowMarked, setTomorrowMarked] = useState<Map<string, AttendanceStatus>>(new Map())
   const [subjectStats, setSubjectStats] = useState<SubjectStats[]>([])
   const [semester, setSemester] = useState<Semester | null>(null)
   const [todayHoliday, setTodayHoliday] = useState(false)
@@ -77,9 +92,11 @@ export default function CanIBunk() {
   const [tomorrowWorking, setTomorrowWorking] = useState(true)
   const [nowMinutes, setNowMinutes] = useState(() => getNowMinutes(new Date()))
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const todayStrRef = useRef(toLocalDateStr(new Date()))
 
   const load = useCallback(async () => {
+    setLoadError(null)
     try {
       const now = new Date()
       const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
@@ -91,17 +108,29 @@ export default function CanIBunk() {
       const tomorrowStr = toLocalDateStr(tomorrow)
       todayStrRef.current = todayStr
 
-      const [today, tmrw, todayAttendance, tmrwAttendance, stats, sem, holToday, holTmrw] =
-        await Promise.all([
-          window.api.timetable.getByDay(todayDay),
-          window.api.timetable.getByDay(tomorrowDay),
-          window.api.attendance.getByDate(todayStr),
-          window.api.attendance.getByDate(tomorrowStr),
-          window.api.attendance.getSubjectStats(),
-          window.api.semester.getActive(),
-          window.api.holidays.isHoliday(todayStr),
-          window.api.holidays.isHoliday(tomorrowStr),
-        ])
+      const [
+        today,
+        tmrw,
+        todayOccs,
+        tmrwOccs,
+        todayAttendance,
+        tmrwAttendance,
+        stats,
+        sem,
+        holToday,
+        holTmrw,
+      ] = await Promise.all([
+        window.api.timetable.getEffectiveForDate(todayStr),
+        window.api.timetable.getEffectiveForDate(tomorrowStr),
+        window.api.occurrences.getByDate(todayStr),
+        window.api.occurrences.getByDate(tomorrowStr),
+        window.api.attendance.getByDate(todayStr),
+        window.api.attendance.getByDate(tomorrowStr),
+        window.api.attendance.getSubjectStats(),
+        window.api.semester.getActive(),
+        window.api.holidays.isHoliday(todayStr),
+        window.api.holidays.isHoliday(tomorrowStr),
+      ])
 
       const workingDays = sem
         ? Array.isArray(sem.working_days)
@@ -117,29 +146,60 @@ export default function CanIBunk() {
       const isTodayWorking = workingDays.includes(todayDay)
       const isTmrwWorking = workingDays.includes(tomorrowDay)
 
-      const sortedToday =
-        isTodayValid && isTodayWorking
-          ? [...today].sort((a, b) => a.start_time.localeCompare(b.start_time))
-          : []
+      const toSlotItem = (s: TimetableSlot): SimClassItem => ({
+        key: `slot-${s.id}`,
+        subject_id: s.subject_id,
+        subject_name: s.subject_name,
+        type: s.type,
+        start_time: s.start_time,
+        end_time: s.end_time,
+        slot_id: s.id,
+        occurrence_id: null,
+      })
 
-      const sortedTmrw =
-        isTmrwValid && isTmrwWorking
-          ? [...tmrw].sort((a, b) => a.start_time.localeCompare(b.start_time))
-          : []
+      const toOccItem = (o: ClassOccurrence): SimClassItem => ({
+        key: `occ-${o.id}`,
+        subject_id: o.subject_id,
+        subject_name: o.subject_name,
+        type: o.slot_type,
+        start_time: o.start_time,
+        end_time: o.end_time,
+        slot_id: null,
+        occurrence_id: o.id,
+        occurrence_kind: o.kind,
+      })
 
-      const tMarked = new Map<number, AttendanceStatus>()
+      const combinedToday: SimClassItem[] = [
+        ...(isTodayValid && isTodayWorking && !holToday ? today.map(toSlotItem) : []),
+        ...(isTodayValid ? todayOccs.map(toOccItem) : []),
+      ].sort((a, b) => a.start_time.localeCompare(b.start_time))
+
+      const combinedTmrw: SimClassItem[] = [
+        ...(isTmrwValid && isTmrwWorking && !holTmrw ? tmrw.map(toSlotItem) : []),
+        ...(isTmrwValid ? tmrwOccs.map(toOccItem) : []),
+      ].sort((a, b) => a.start_time.localeCompare(b.start_time))
+
+      const tMarked = new Map<string, AttendanceStatus>()
       for (const rec of todayAttendance) {
-        if (rec.status !== null) tMarked.set(rec.slot_id, rec.status)
+        if (rec.status === null) continue
+        if (rec.slot_id !== null) tMarked.set(`slot-${rec.slot_id}`, rec.status)
+        else if (rec.occurrence_id !== null && rec.occurrence_id !== undefined) {
+          tMarked.set(`occ-${rec.occurrence_id}`, rec.status)
+        }
       }
 
-      const tmMarked = new Map<number, AttendanceStatus>()
+      const tmMarked = new Map<string, AttendanceStatus>()
       for (const rec of tmrwAttendance) {
-        if (rec.status !== null) tmMarked.set(rec.slot_id, rec.status)
+        if (rec.status === null) continue
+        if (rec.slot_id !== null) tmMarked.set(`slot-${rec.slot_id}`, rec.status)
+        else if (rec.occurrence_id !== null && rec.occurrence_id !== undefined) {
+          tmMarked.set(`occ-${rec.occurrence_id}`, rec.status)
+        }
       }
 
       setNowMinutes(getNowMinutes(now))
-      setTodaySlots(sortedToday)
-      setTomorrowSlots(sortedTmrw)
+      setTodayItems(combinedToday)
+      setTomorrowItems(combinedTmrw)
       setTodayMarked(tMarked)
       setTomorrowMarked(tmMarked)
       setSubjectStats(stats)
@@ -150,7 +210,9 @@ export default function CanIBunk() {
       setTomorrowInBounds(isTmrwValid)
       setTodayWorking(isTodayWorking)
       setTomorrowWorking(isTmrwWorking)
-    } catch {
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to load bunk planner'
+      setLoadError(message)
       toast('Failed to load bunk planner', 'error')
     } finally {
       setLoading(false)
@@ -188,60 +250,76 @@ export default function CanIBunk() {
 
   const req = semester?.requirement ?? 75
 
-  const remainingTodaySlots = todaySlots.filter((s) => {
+  const remainingTodayItems = todayItems.filter((s) => {
     const [h, m] = s.end_time.split(':').map(Number)
     return h * 60 + m > nowMinutes
   })
 
-  // Cumulative simulation across unmarked Today's remaining -> Tomorrow's classes
+  // Cumulative simulation at the component level (${subject_id}:${type}) across unmarked Today's remaining -> Tomorrow's classes
   const { simulatedToday, simulatedTomorrow } = (() => {
-    const running = new Map<number, { present: number; total: number; initialTotal: number }>()
+    const subjectMap = new Map<number, SubjectStats['subject']>()
+    const running = new Map<
+      string,
+      {
+        present: number
+        total: number
+        initialTotal: number
+      }
+    >()
     for (const s of subjectStats) {
-      running.set(s.subject.id, {
-        present: s.present,
-        total: s.total,
-        initialTotal: s.total,
-      })
+      subjectMap.set(s.subject.id, s.subject)
+      for (const comp of s.componentStats ?? []) {
+        running.set(`${s.subject.id}:${comp.type}`, {
+          present: comp.present,
+          total: comp.total,
+          initialTotal: comp.total,
+        })
+      }
     }
 
     const simulateList = (
-      list: TimetableSlot[],
-      markedMap: Map<number, AttendanceStatus>
+      list: SimClassItem[],
+      markedMap: Map<string, AttendanceStatus>
     ): BunkRowItem[] => {
       const results: BunkRowItem[] = []
-      for (const slot of list) {
-        const recordedStatus = markedMap.get(slot.id) ?? null
+      for (const item of list) {
+        const recordedStatus = markedMap.get(item.key) ?? null
         if (recordedStatus !== null) {
           results.push({
             kind: 'marked',
-            slot,
+            item,
             recordedStatus,
           })
           continue
         }
 
-        const cur = running.get(slot.subject_id)
-        if (!cur) continue
+        const subject = subjectMap.get(item.subject_id)
+        if (!subject) continue
+        const compKey = `${item.subject_id}:${item.type}`
+        const cur = running.get(compKey) ?? { present: 0, total: 0, initialTotal: 0 }
+        const targetReq = resolveComponentRequirement(req, subject, item.type)
         const beforePct = cur.total > 0 ? (cur.present / cur.total) * 100 : 100
-        const sim = whatIfMiss(cur.present, cur.total, 1, req)
+        const sim = whatIfMiss(cur.present, cur.total, 1, targetReq)
         results.push({
           kind: 'unmarked',
-          slot,
+          item,
           verdict: sim.verdict,
           beforePct,
           afterPct: sim.resultPct,
+          targetReq,
           noRecordsYet: cur.initialTotal === 0,
         })
-        running.set(slot.subject_id, {
-          ...cur,
+        running.set(compKey, {
+          present: cur.present,
           total: cur.total + 1,
+          initialTotal: cur.initialTotal,
         })
       }
       return results
     }
 
-    const simToday = todayHoliday ? [] : simulateList(remainingTodaySlots, todayMarked)
-    const simTomorrow = tomorrowHoliday ? [] : simulateList(tomorrowSlots, tomorrowMarked)
+    const simToday = simulateList(remainingTodayItems, todayMarked)
+    const simTomorrow = simulateList(tomorrowItems, tomorrowMarked)
     return { simulatedToday: simToday, simulatedTomorrow: simTomorrow }
   })()
 
@@ -253,6 +331,34 @@ export default function CanIBunk() {
     )
   }
 
+  if (loadError) {
+    return (
+      <div className="p-6 max-w-2xl mx-auto">
+        <div className="card border-red-200 dark:border-red-500/30 p-5 flex items-start gap-3">
+          <IconAlertTriangle size={18} className="text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-0">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Could not load bunk planner
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words">
+              {loadError}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true)
+                void load()
+              }}
+              className="btn-primary mt-3 text-xs"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="p-6 max-w-2xl mx-auto">
       <div className="mb-6">
@@ -260,7 +366,7 @@ export default function CanIBunk() {
           Can I Bunk?
         </h1>
         <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-          Cumulative impact for unmarked classes (req. {req}%)
+          Cumulative component impact for unmarked classes (default req. {req}%)
         </p>
       </div>
 
@@ -268,14 +374,14 @@ export default function CanIBunk() {
       <Section title="Today's Remaining Classes">
         {!todayInBounds ? (
           <EmptyNote text="Today is outside the active semester dates." />
-        ) : todayHoliday ? (
+        ) : todayHoliday && simulatedToday.length === 0 ? (
           <HolidayNote />
-        ) : !todayWorking ? (
+        ) : !todayWorking && simulatedToday.length === 0 ? (
           <EmptyNote text="Today is a non-working day." />
         ) : simulatedToday.length === 0 ? (
           <EmptyNote text="No remaining classes today." />
         ) : (
-          simulatedToday.map((item) => <VerdictRow key={item.slot.id} item={item} />)
+          simulatedToday.map((entry) => <VerdictRow key={entry.item.key} entry={entry} />)
         )}
       </Section>
 
@@ -283,14 +389,14 @@ export default function CanIBunk() {
       <Section title="Tomorrow's Classes">
         {!tomorrowInBounds ? (
           <EmptyNote text="Tomorrow is outside the active semester dates." />
-        ) : tomorrowHoliday ? (
+        ) : tomorrowHoliday && simulatedTomorrow.length === 0 ? (
           <HolidayNote />
-        ) : !tomorrowWorking ? (
+        ) : !tomorrowWorking && simulatedTomorrow.length === 0 ? (
           <EmptyNote text="Tomorrow is a non-working day." />
         ) : simulatedTomorrow.length === 0 ? (
           <EmptyNote text="No classes scheduled tomorrow." />
         ) : (
-          simulatedTomorrow.map((item) => <VerdictRow key={item.slot.id} item={item} />)
+          simulatedTomorrow.map((entry) => <VerdictRow key={entry.item.key} entry={entry} />)
         )}
       </Section>
     </div>
@@ -325,24 +431,29 @@ function EmptyNote({ text }: { text: string }) {
   )
 }
 
-function VerdictRow({ item }: { item: BunkRowItem }) {
-  const { slot } = item
+function VerdictRow({ entry }: { entry: BunkRowItem }) {
+  const { item } = entry
 
-  if (item.kind === 'marked') {
-    const badge = RECORDED_STATUS_BADGE[item.recordedStatus]
+  if (entry.kind === 'marked') {
+    const badge = RECORDED_STATUS_BADGE[entry.recordedStatus]
     return (
       <div className="card px-4 py-3.5 flex items-center gap-3 opacity-80">
         <div className="text-xs text-slate-500 dark:text-slate-400 w-32 flex-shrink-0 tabular-nums">
-          {fmt12(slot.start_time)} – {fmt12(slot.end_time)}
+          {fmt12(item.start_time)} – {fmt12(item.end_time)}
         </div>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-              {slot.subject_name}
+              {item.subject_name}
             </span>
             <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#1a1f2e] text-slate-500 dark:text-slate-400 flex-shrink-0">
-              {slot.type}
+              {item.type}
             </span>
+            {item.occurrence_kind && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 uppercase">
+                {item.occurrence_kind}
+              </span>
+            )}
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             Already recorded — excluded from skip simulation
@@ -355,28 +466,33 @@ function VerdictRow({ item }: { item: BunkRowItem }) {
     )
   }
 
-  const { verdict, beforePct, afterPct, noRecordsYet } = item
+  const { verdict, beforePct, afterPct, targetReq, noRecordsYet } = entry
   const cfg = VERDICT_CONFIG[verdict]
   const VerdictIcon = cfg.Icon
 
   return (
     <div className="card px-4 py-3.5 flex items-center gap-3">
       <div className="text-xs text-slate-500 dark:text-slate-400 w-32 flex-shrink-0 tabular-nums">
-        {fmt12(slot.start_time)} – {fmt12(slot.end_time)}
+        {fmt12(item.start_time)} – {fmt12(item.end_time)}
       </div>
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-            {slot.subject_name}
+            {item.subject_name}
           </span>
           <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#1a1f2e] text-slate-500 dark:text-slate-400 flex-shrink-0">
-            {slot.type}
+            {item.type}
           </span>
+          {item.occurrence_kind && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 uppercase">
+              {item.occurrence_kind}
+            </span>
+          )}
         </div>
         <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
           {noRecordsYet
-            ? `No classes recorded yet · ${afterPct.toFixed(1)}% if skipped`
-            : `${beforePct.toFixed(1)}% → ${afterPct.toFixed(1)}% if skipped`}
+            ? `No classes recorded yet · ${afterPct.toFixed(1)}% if skipped (${item.type}, target ${targetReq}%)`
+            : `${beforePct.toFixed(1)}% → ${afterPct.toFixed(1)}% if skipped (${item.type}, target ${targetReq}%)`}
         </div>
       </div>
       <div className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-medium flex-shrink-0 ${cfg.className}`}>

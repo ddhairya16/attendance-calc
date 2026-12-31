@@ -39,6 +39,19 @@ export function parseLocalDate(dateStr: string): Date {
 }
 
 /**
+ * Returns a YYYY-MM-DD date string shifted by `days` local calendar days.
+ * Uses local noon to remain immune to DST transitions.
+ */
+export function addDaysToDateStr(dateStr: string, days: number): string {
+  if (!isValidDateStr(dateStr)) {
+    throw new Error(`Invalid local date string: "${dateStr}"`)
+  }
+  const [y, m, d] = dateStr.split('-').map(Number)
+  const dt = new Date(y, m - 1, d + days, 12, 0, 0, 0)
+  return toLocalDateStr(dt)
+}
+
+/**
  * Returns the DayOfWeek abbreviation for a local Date or YYYY-MM-DD string.
  */
 export function getLocalDayOfWeek(dateOrStr: Date | string): DayOfWeek {

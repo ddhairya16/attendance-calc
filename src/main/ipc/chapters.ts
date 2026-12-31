@@ -39,7 +39,7 @@ export function registerChapterHandlers(): void {
   // Get all chapters across the active semester (joined with subject name)
   ipcMain.handle('chapters:getAllForActiveSemester', () => {
     const semester = db()
-      .prepare(`SELECT id FROM semesters WHERE is_active = 1 ORDER BY id DESC LIMIT 1`)
+      .prepare(`SELECT id FROM semesters WHERE is_active = 1 AND is_archived = 0 ORDER BY id DESC LIMIT 1`)
       .get() as { id: number } | undefined
 
     if (!semester) return []
@@ -49,7 +49,7 @@ export function registerChapterHandlers(): void {
         `SELECT c.*, s.name AS subject_name
          FROM chapters c
          JOIN subjects s ON s.id = c.subject_id
-         WHERE s.semester_id = ?
+         WHERE s.semester_id = ? AND s.is_archived = 0
          ORDER BY s.name ASC, c.sort_order ASC, c.id ASC`
       )
       .all(semester.id) as FocusChapter[]
@@ -68,7 +68,7 @@ export function registerChapterHandlers(): void {
     }
 
     const semester = db()
-      .prepare(`SELECT id FROM semesters WHERE is_active = 1 ORDER BY id DESC LIMIT 1`)
+      .prepare(`SELECT id FROM semesters WHERE is_active = 1 AND is_archived = 0 ORDER BY id DESC LIMIT 1`)
       .get() as { id: number } | undefined
 
     if (!semester) return []
@@ -78,7 +78,7 @@ export function registerChapterHandlers(): void {
         `SELECT c.*, s.name AS subject_name
          FROM chapters c
          JOIN subjects s ON s.id = c.subject_id
-         WHERE s.semester_id = ? AND c.rating IS NOT NULL AND c.rating <= ?
+         WHERE s.semester_id = ? AND s.is_archived = 0 AND c.rating IS NOT NULL AND c.rating <= ?
          ORDER BY c.rating ASC, c.updated_at DESC, c.id ASC`
       )
       .all(semester.id, limitRating) as FocusChapter[]

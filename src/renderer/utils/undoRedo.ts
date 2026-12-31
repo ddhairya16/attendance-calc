@@ -3,7 +3,8 @@ import { toast } from '../components/Toast'
 
 export type SingleUndoAction = {
   type: 'updateStatus'
-  slotId: number
+  slotId?: number | null
+  occurrenceId?: number | null
   date: string
   oldStatus: AttendanceStatus | null
   newStatus: AttendanceStatus | null
@@ -13,7 +14,8 @@ export type BatchUndoAction = {
   type: 'markDay'
   date: string
   items: {
-    slotId: number
+    slotId?: number | null
+    occurrenceId?: number | null
     oldStatus: AttendanceStatus | null
     newStatus: AttendanceStatus | null
   }[]
@@ -130,15 +132,28 @@ export async function redo(): Promise<void> {
   })
 }
 
-async function applySlotStatus(
-  slotId: number,
+async function applyTargetStatus(
+  target: { slotId?: number | null; occurrenceId?: number | null },
   date: string,
   targetStatus: AttendanceStatus | null
 ): Promise<void> {
+  if (target.occurrenceId && target.occurrenceId > 0) {
+    if (targetStatus === null) {
+      await window.api.attendance.deleteOccurrenceRecord(target.occurrenceId, date)
+    } else {
+      await window.api.attendance.updateOccurrenceStatus(target.occurrenceId, date, targetStatus)
+    }
+    return
+  }
+
+  if (!target.slotId || target.slotId <= 0) {
+    throw new Error('Slot or occurrence reference not found')
+  }
+
   if (targetStatus === null) {
-    await window.api.attendance.deleteRecord(slotId, date)
+    await window.api.attendance.deleteRecord(target.slotId, date)
   } else {
-    await window.api.attendance.updateStatus(slotId, date, targetStatus)
+    await window.api.attendance.updateStatus(target.slotId, date, targetStatus)
   }
 }
 
@@ -148,7 +163,11 @@ async function executeAction(
 ): Promise<{ applied: number; missingCount: number }> {
   if (action.type === 'updateStatus') {
     const targetStatus = isForward ? action.newStatus : action.oldStatus
-    await applySlotStatus(action.slotId, action.date, targetStatus)
+    await applyTargetStatus(
+      { slotId: action.slotId, occurrenceId: action.occurrenceId },
+      action.date,
+      targetStatus
+    )
     return { applied: 1, missingCount: 0 }
   }
 
@@ -159,7 +178,11 @@ async function executeAction(
   for (const item of action.items) {
     const targetStatus = isForward ? item.newStatus : item.oldStatus
     try {
-      await applySlotStatus(item.slotId, action.date, targetStatus)
+      await applyTargetStatus(
+        { slotId: item.slotId, occurrenceId: item.occurrenceId },
+        action.date,
+        targetStatus
+      )
       applied++
     } catch (err) {
       if (isMissingReferenceError(err)) {

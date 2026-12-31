@@ -14,14 +14,25 @@ contextBridge.exposeInMainWorld('api', {
     update: (id: number, payload: unknown) => ipcRenderer.invoke('semester:update', id, payload),
     setActive: (id: number) => ipcRenderer.invoke('semester:setActive', id),
     create: (payload: unknown) => ipcRenderer.invoke('semester:create', payload),
+    archive: (id: number) => ipcRenderer.invoke('semester:archive', id),
+    restore: (id: number) => ipcRenderer.invoke('semester:restore', id),
+    getPurgeSummary: (id: number) => ipcRenderer.invoke('semester:getPurgeSummary', id),
+    purge: (id: number) => ipcRenderer.invoke('semester:purge', id),
+    activateTracking: (id: number, runBackfill?: boolean) =>
+      ipcRenderer.invoke('semester:activateTracking', id, runBackfill),
   },
 
   // Subjects
   subjects: {
     getAll: () => ipcRenderer.invoke('subjects:getAll'),
+    getArchived: () => ipcRenderer.invoke('subjects:getArchived'),
     create: (payload: unknown) => ipcRenderer.invoke('subjects:create', payload),
     update: (id: number, payload: unknown) => ipcRenderer.invoke('subjects:update', id, payload),
-    delete: (id: number) => ipcRenderer.invoke('subjects:delete', id),
+    delete: (id: number, applyMode?: unknown) =>
+      ipcRenderer.invoke('subjects:delete', id, applyMode),
+    restore: (id: number) => ipcRenderer.invoke('subjects:restore', id),
+    getPurgeSummary: (id: number) => ipcRenderer.invoke('subjects:getPurgeSummary', id),
+    purge: (id: number) => ipcRenderer.invoke('subjects:purge', id),
   },
 
   // Chapters
@@ -36,15 +47,69 @@ contextBridge.exposeInMainWorld('api', {
     delete: (id: number) => ipcRenderer.invoke('chapters:delete', id),
   },
 
+  // Grading & Assessments
+  grading: {
+    getProfiles: () => ipcRenderer.invoke('grading:getProfiles'),
+    createProfile: (config: unknown, setAsDefault?: boolean) =>
+      ipcRenderer.invoke('grading:createProfile', config, setAsDefault),
+    updateProfile: (id: number, config: unknown) =>
+      ipcRenderer.invoke('grading:updateProfile', id, config),
+    setDefaultProfile: (id: number) => ipcRenderer.invoke('grading:setDefaultProfile', id),
+    deleteProfile: (id: number) => ipcRenderer.invoke('grading:deleteProfile', id),
+    updateSemesterSnapshot: (semesterId: number, config: unknown, profileId?: number | null) =>
+      ipcRenderer.invoke('grading:updateSemesterSnapshot', semesterId, config, profileId),
+    getAssessments: (subjectId: number) => ipcRenderer.invoke('grading:getAssessments', subjectId),
+    getSemesterAssessments: (semesterId?: number) =>
+      ipcRenderer.invoke('grading:getSemesterAssessments', semesterId),
+    createAssessment: (payload: unknown) => ipcRenderer.invoke('grading:createAssessment', payload),
+    updateAssessment: (id: number, payload: unknown) =>
+      ipcRenderer.invoke('grading:updateAssessment', id, payload),
+    deleteAssessment: (id: number) => ipcRenderer.invoke('grading:deleteAssessment', id),
+    getSummary: () => ipcRenderer.invoke('grading:getSummary'),
+    finalizeSemester: (semesterId: number) =>
+      ipcRenderer.invoke('grading:finalizeSemester', semesterId),
+    unlockSemester: (semesterId: number) =>
+      ipcRenderer.invoke('grading:unlockSemester', semesterId),
+  },
+
+  // Events & Tasks
+  events: {
+    getAll: () => ipcRenderer.invoke('events:getAll'),
+    getByDate: (date: string) => ipcRenderer.invoke('events:getByDate', date),
+    getByMonth: (year: number, month: number) => ipcRenderer.invoke('events:getByMonth', year, month),
+    create: (payload: unknown) => ipcRenderer.invoke('events:create', payload),
+    update: (id: number, payload: unknown) => ipcRenderer.invoke('events:update', id, payload),
+    toggleComplete: (id: number) => ipcRenderer.invoke('events:toggleComplete', id),
+    delete: (id: number) => ipcRenderer.invoke('events:delete', id),
+  },
+  tasks: {
+    getAll: () => ipcRenderer.invoke('tasks:getAll'),
+    create: (payload: unknown) => ipcRenderer.invoke('tasks:create', payload),
+    update: (id: number, payload: unknown) => ipcRenderer.invoke('tasks:update', id, payload),
+    toggleStatus: (id: number) => ipcRenderer.invoke('tasks:toggleStatus', id),
+    delete: (id: number) => ipcRenderer.invoke('tasks:delete', id),
+  },
+
   // Timetable
   timetable: {
     getAll: () => ipcRenderer.invoke('timetable:getAll'),
     getByDay: (day: string) => ipcRenderer.invoke('timetable:getByDay', day),
+    getEffectiveForDate: (date: string) => ipcRenderer.invoke('timetable:getEffectiveForDate', date),
     create: (payload: unknown) => ipcRenderer.invoke('timetable:create', payload),
-    update: (id: number, payload: unknown) => ipcRenderer.invoke('timetable:update', id, payload),
-    delete: (id: number) => ipcRenderer.invoke('timetable:delete', id),
+    update: (id: number, payload: unknown, applyMode?: unknown) =>
+      ipcRenderer.invoke('timetable:update', id, payload, applyMode),
+    delete: (id: number, applyMode?: unknown) =>
+      ipcRenderer.invoke('timetable:delete', id, applyMode),
     duplicate: (id: number) => ipcRenderer.invoke('timetable:duplicate', id),
     copyDay: (from: string, to: string) => ipcRenderer.invoke('timetable:copyDay', from, to),
+  },
+
+  // Dated Class Occurrences (extra & rescheduled)
+  occurrences: {
+    getAll: () => ipcRenderer.invoke('occurrences:getAll'),
+    getByDate: (date: string) => ipcRenderer.invoke('occurrences:getByDate', date),
+    create: (payload: unknown) => ipcRenderer.invoke('occurrences:create', payload),
+    delete: (id: number, mode?: unknown) => ipcRenderer.invoke('occurrences:delete', id, mode),
   },
 
   // Attendance
@@ -56,6 +121,10 @@ contextBridge.exposeInMainWorld('api', {
       ipcRenderer.invoke('attendance:updateStatus', slotId, date, status),
     deleteRecord: (slotId: number, date: string) =>
       ipcRenderer.invoke('attendance:deleteRecord', slotId, date),
+    updateOccurrenceStatus: (occurrenceId: number, date: string, status: string) =>
+      ipcRenderer.invoke('attendance:updateOccurrenceStatus', occurrenceId, date, status),
+    deleteOccurrenceRecord: (occurrenceId: number, date: string) =>
+      ipcRenderer.invoke('attendance:deleteOccurrenceRecord', occurrenceId, date),
     markDay: (date: string, status: string) =>
       ipcRenderer.invoke('attendance:markDay', date, status),
     getSubjectStats: () => ipcRenderer.invoke('attendance:getSubjectStats'),
@@ -79,9 +148,12 @@ contextBridge.exposeInMainWorld('api', {
   // Holidays
   holidays: {
     getAll: () => ipcRenderer.invoke('holidays:getAll'),
+    previewImpact: (payload: unknown) => ipcRenderer.invoke('holidays:previewImpact', payload),
     create: (payload: unknown) => ipcRenderer.invoke('holidays:create', payload),
     update: (id: number, payload: unknown) => ipcRenderer.invoke('holidays:update', id, payload),
-    delete: (id: number) => ipcRenderer.invoke('holidays:delete', id),
+    delete: (id: number, options?: unknown) => ipcRenderer.invoke('holidays:delete', id, options),
+    rebackfillRange: (startDate: string, endDate: string) =>
+      ipcRenderer.invoke('holidays:rebackfillRange', startDate, endDate),
     isHoliday: (date: string) => ipcRenderer.invoke('holidays:isHoliday', date),
   },
 
@@ -96,7 +168,7 @@ contextBridge.exposeInMainWorld('api', {
     setTheme: (theme: string) => ipcRenderer.invoke('settings:setTheme', theme),
   },
   data: {
-    export: () => ipcRenderer.invoke('data:export'),
+    export: (semesterId?: number) => ipcRenderer.invoke('data:export', semesterId),
     importTemplate: (data: unknown) => ipcRenderer.invoke('data:importTemplate', data),
   },
   app: {

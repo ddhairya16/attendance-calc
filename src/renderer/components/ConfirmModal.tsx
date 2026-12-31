@@ -25,22 +25,36 @@ export default function ConfirmModal({
   onCancel,
 }: ConfirmModalProps) {
   const cancelBtnRef = useRef<HTMLButtonElement>(null)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
   const onCancelRef = useRef(onCancel)
   onCancelRef.current = onCancel
+  const loadingRef = useRef(loading)
+  loadingRef.current = loading
 
   useEffect(() => {
     if (!open) return
-    cancelBtnRef.current?.focus()
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const rafId = requestAnimationFrame(() => {
+      cancelBtnRef.current?.focus()
+    })
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !loading) {
+      if (e.key === 'Escape' && !loadingRef.current) {
         e.preventDefault()
         onCancelRef.current()
       }
     }
     window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [open, loading])
+    return () => {
+      cancelAnimationFrame(rafId)
+      window.removeEventListener('keydown', handleKeyDown)
+      if (previousFocusRef.current?.isConnected) {
+        previousFocusRef.current.focus()
+      }
+      previousFocusRef.current = null
+    }
+  }, [open])
 
   if (!open) return null
 

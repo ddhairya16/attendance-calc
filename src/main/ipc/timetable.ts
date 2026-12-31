@@ -1,43 +1,45 @@
+import { randomUUID } from 'crypto'
 import { ipcMain } from 'electron'
 import { getDb } from '../db/database'
-import type { ComponentType, CreateSlotPayload, DayOfWeek, TimetableSlot } from '../../shared/types'
-
-const VALID_DAYS = new Set<DayOfWeek>(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'])
-const VALID_TYPES = new Set<ComponentType>(['Lecture', 'Practical', 'Tutorial'])
-const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
-
-function validateSlotFields(fields: {
-  type: ComponentType
-  day: DayOfWeek
-  start_time: string
-  end_time: string
-}) {
-  if (!VALID_TYPES.has(fields.type)) {
-    throw new Error('Invalid slot component type')
-  }
-  if (!VALID_DAYS.has(fields.day)) {
-    throw new Error('Invalid day of week')
-  }
-  if (
-    typeof fields.start_time !== 'string' ||
-    typeof fields.end_time !== 'string' ||
-    !TIME_RE.test(fields.start_time) ||
-    !TIME_RE.test(fields.end_time)
-  ) {
-    throw new Error('Start and end times must be in valid HH:MM (24-hour) format')
-  }
-  if (fields.end_time <= fields.start_time) {
-    throw new Error('End time must be after start time')
-  }
-}
+import { getLocalDayOfWeek, isValidDateStr, toLocalDateStr } from '../../shared/dateUtils'
+import {
+  createSlot,
+  deleteOrArchiveSlot,
+  getActiveSlotsForSemester,
+  getEffectiveSlotsForDate,
+  updateSlotVersioned,
+  VALID_DAYS,
+  validatePositiveInt,
+} from '../repositories/timetableRepo'
+import type {
+  CreateSlotPayload,
+  DayOfWeek,
+  TimetableApplyMode,
+  TimetableSlot,
+} from '../../shared/types'
 
 export function registerTimetableHandlers(): void {
   const db = () => getDb()
 
-  // Get all slots for active semester (with subject name)
+  // Get all active slots for active semester (with subject name)
   ipcMain.handle('timetable:getAll', () => {
     const semester = db()
-      .prepare(`SELECT id FROM semesters WHERE is_active = 1 ORDER BY id DESC LIMIT 1`)
+      .prepare(`SELECT id FROM semesters WHERE is_active = 1 AND is_archived = 0 ORDER BY id DESC LIMIT 1`)
+      .get() as { id: number } | undefined
+
+    if (!semester) return []
+
+    return getActiveSlotsForSemester(db(), semester.id)
+  })
+
+  // Get active slots for a specific day
+  ipcMain.handle('timetable:getByDay', (_e, day: DayOfWeek) => {
+    if (!VALID_DAYS.has(day)) {
+      throw new Error('Invalid day of week')
+    }
+
+    const semester = db()
+      .prepare(`SELECT id FROM semesters WHERE is_active = 1 AND is_archived = 0 ORDER BY id DESC LIMIT 1`)
       .get() as { id: number } | undefined
 
     if (!semester) return []
@@ -48,108 +50,84 @@ export function registerTimetableHandlers(): void {
          FROM timetable_slots ts
          JOIN subjects s ON s.id = ts.subject_id
          WHERE s.semester_id = ?
-         ORDER BY ts.day, ts.start_time`
-      )
-      .all(semester.id) as TimetableSlot[]
-  })
-
-  // Get slots for a specific day
-  ipcMain.handle('timetable:getByDay', (_e, day: DayOfWeek) => {
-    if (!VALID_DAYS.has(day)) {
-      throw new Error('Invalid day of week')
-    }
-
-    const semester = db()
-      .prepare(`SELECT id FROM semesters WHERE is_active = 1 ORDER BY id DESC LIMIT 1`)
-      .get() as { id: number } | undefined
-
-    if (!semester) return []
-
-    return db()
-      .prepare(
-        `SELECT ts.*, s.name as subject_name
-         FROM timetable_slots ts
-         JOIN subjects s ON s.id = ts.subject_id
-         WHERE s.semester_id = ? AND ts.day = ?
-         ORDER BY ts.start_time`
+           AND s.is_archived = 0
+           AND ts.is_archived = 0
+           AND ts.day = ?
+         ORDER BY ts.start_time, ts.id`
       )
       .all(semester.id, day) as TimetableSlot[]
   })
 
+  // Get effective slots for a specific calendar date (respecting versioned effective_from/effective_to)
+  ipcMain.handle('timetable:getEffectiveForDate', (_e, dateStr: string) => {
+    if (!isValidDateStr(dateStr)) {
+      throw new Error(`Invalid date format: "${dateStr}"`)
+    }
+
+    const semester = db()
+      .prepare(`SELECT id FROM semesters WHERE is_active = 1 AND is_archived = 0 ORDER BY id DESC LIMIT 1`)
+      .get() as { id: number } | undefined
+
+    if (!semester) return []
+
+    const dayOfWeek = getLocalDayOfWeek(dateStr)
+    return getEffectiveSlotsForDate(db(), semester.id, dayOfWeek, dateStr)
+  })
+
   // Create slot
   ipcMain.handle('timetable:create', (_e, payload: CreateSlotPayload) => {
-    if (!Number.isInteger(payload?.subject_id) || payload.subject_id <= 0) {
-      throw new Error('Invalid subject_id')
-    }
-    validateSlotFields(payload)
-
-    const result = db()
-      .prepare(
-        `INSERT INTO timetable_slots (subject_id, type, day, start_time, end_time)
-         VALUES (?, ?, ?, ?, ?)`
-      )
-      .run(payload.subject_id, payload.type, payload.day, payload.start_time, payload.end_time)
-
-    return { id: result.lastInsertRowid }
+    return createSlot(db(), payload)
   })
 
-  // Update slot
-  ipcMain.handle('timetable:update', (_e, id: number, payload: Partial<CreateSlotPayload>) => {
-    const current = db()
-      .prepare(`SELECT * FROM timetable_slots WHERE id = ?`)
-      .get(id) as TimetableSlot | undefined
-
-    if (!current) throw new Error('Slot not found')
-
-    const subjectId = payload.subject_id ?? current.subject_id
-    if (!Number.isInteger(subjectId) || subjectId <= 0) {
-      throw new Error('Invalid subject_id')
+  // Update slot (versioned when attendance history exists)
+  ipcMain.handle(
+    'timetable:update',
+    (
+      _e,
+      id: number,
+      payload: Partial<CreateSlotPayload>,
+      applyMode: TimetableApplyMode = 'next_day'
+    ) => {
+      return updateSlotVersioned(db(), id, payload, applyMode ?? 'next_day')
     }
+  )
 
-    const merged = {
-      type: payload.type ?? current.type,
-      day: payload.day ?? current.day,
-      start_time: payload.start_time ?? current.start_time,
-      end_time: payload.end_time ?? current.end_time,
+  // Delete or soft-archive slot
+  ipcMain.handle(
+    'timetable:delete',
+    (_e, id: number, applyMode: TimetableApplyMode = 'next_day') => {
+      return deleteOrArchiveSlot(db(), id, toLocalDateStr(new Date()), applyMode ?? 'next_day')
     }
-    validateSlotFields(merged)
+  )
 
-    db()
-      .prepare(
-        `UPDATE timetable_slots
-         SET subject_id = ?, type = ?, day = ?, start_time = ?, end_time = ?
-         WHERE id = ?`
-      )
-      .run(subjectId, merged.type, merged.day, merged.start_time, merged.end_time, id)
-
-    return { ok: true }
-  })
-
-  // Delete slot
-  ipcMain.handle('timetable:delete', (_e, id: number) => {
-    db().prepare(`DELETE FROM timetable_slots WHERE id = ?`).run(id)
-    return { ok: true }
-  })
-
-  // Duplicate slot (copy to same day with same times)
+  // Duplicate slot (copy to same day with same times as a fresh slot)
   ipcMain.handle('timetable:duplicate', (_e, id: number) => {
+    validatePositiveInt(id, 'slot id')
+
     const slot = db()
-      .prepare(`SELECT * FROM timetable_slots WHERE id = ?`)
-      .get(id) as TimetableSlot | undefined
+      .prepare(
+        `SELECT ts.*, s.is_archived as subject_is_archived
+         FROM timetable_slots ts
+         JOIN subjects s ON s.id = ts.subject_id
+         WHERE ts.id = ?`
+      )
+      .get(id) as (TimetableSlot & { subject_is_archived: number }) | undefined
 
     if (!slot) throw new Error('Slot not found')
+    if (slot.is_archived !== 0 || slot.subject_is_archived !== 0) {
+      throw new Error('Cannot duplicate an archived slot')
+    }
 
-    const result = db()
-      .prepare(
-        `INSERT INTO timetable_slots (subject_id, type, day, start_time, end_time)
-         VALUES (?, ?, ?, ?, ?)`
-      )
-      .run(slot.subject_id, slot.type, slot.day, slot.start_time, slot.end_time)
-
-    return { id: result.lastInsertRowid }
+    return createSlot(db(), {
+      subject_id: slot.subject_id,
+      type: slot.type,
+      day: slot.day,
+      start_time: slot.start_time,
+      end_time: slot.end_time,
+    })
   })
 
-  // Copy all slots from one day to another
+  // Copy all active slots from one day to another
   ipcMain.handle('timetable:copyDay', (_e, fromDay: DayOfWeek, toDay: DayOfWeek) => {
     if (!VALID_DAYS.has(fromDay) || !VALID_DAYS.has(toDay)) {
       throw new Error('Invalid day of week')
@@ -159,7 +137,7 @@ export function registerTimetableHandlers(): void {
     }
 
     const semester = db()
-      .prepare(`SELECT id FROM semesters WHERE is_active = 1 ORDER BY id DESC LIMIT 1`)
+      .prepare(`SELECT id FROM semesters WHERE is_active = 1 AND is_archived = 0 ORDER BY id DESC LIMIT 1`)
       .get() as { id: number } | undefined
 
     if (!semester) throw new Error('No active semester')
@@ -169,18 +147,27 @@ export function registerTimetableHandlers(): void {
         `SELECT ts.*
          FROM timetable_slots ts
          JOIN subjects s ON s.id = ts.subject_id
-         WHERE s.semester_id = ? AND ts.day = ?`
+         WHERE s.semester_id = ?
+           AND s.is_archived = 0
+           AND ts.is_archived = 0
+           AND ts.day = ?`
       )
       .all(semester.id, fromDay) as TimetableSlot[]
 
     const insert = db().prepare(
-      `INSERT INTO timetable_slots (subject_id, type, day, start_time, end_time)
-       VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO timetable_slots (
+         subject_id, type, day, start_time, end_time,
+         schedule_group_id, version, effective_from, effective_to, is_archived
+       ) VALUES (?, ?, ?, ?, ?, ?, 1, NULL, NULL, 0)`
     )
 
     const insertMany = db().transaction((rows: TimetableSlot[]) => {
       for (const s of rows) {
-        insert.run(s.subject_id, s.type, toDay, s.start_time, s.end_time)
+        const subjectExists = db()
+          .prepare(`SELECT id FROM subjects WHERE id = ? AND is_archived = 0`)
+          .get(s.subject_id)
+        if (!subjectExists) continue
+        insert.run(s.subject_id, s.type, toDay, s.start_time, s.end_time, randomUUID())
       }
     })
 

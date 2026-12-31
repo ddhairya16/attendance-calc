@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { isValidDateStr } from '../../shared/dateUtils'
-import type { DayOfWeek, Semester } from '../../shared/types'
+import type { DayOfWeek, GradingProfile, Semester, TrackingStartMode } from '../../shared/types'
 import { clearUndoHistory } from '../utils/undoRedo'
 import { toast } from './Toast'
 import { IconLayers, IconX } from './Icons'
@@ -33,10 +33,14 @@ export default function NewSemesterModal({ open, onClose, onCreated }: NewSemest
   const [workingDays, setWorkingDays] = useState<DayOfWeek[]>(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'])
   const [copyFromSemesterId, setCopyFromSemesterId] = useState<string>('')
   const [existingSemesters, setExistingSemesters] = useState<Semester[]>([])
+  const [gradingProfiles, setGradingProfiles] = useState<GradingProfile[]>([])
+  const [gradingProfileId, setGradingProfileId] = useState<string>('')
+  const [trackingStartMode, setTrackingStartMode] = useState<TrackingStartMode>('from_today')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
   const nameInputRef = useRef<HTMLInputElement>(null)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
   const savingRef = useRef(saving)
@@ -45,24 +49,33 @@ export default function NewSemesterModal({ open, onClose, onCreated }: NewSemest
   useEffect(() => {
     if (!open) return
 
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
     setSemesterName('')
     setStartDate('')
     setEndDate('')
     setRequirementInput('75')
     setWorkingDays(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'])
     setCopyFromSemesterId('')
+    setTrackingStartMode('from_today')
     setError('')
     setSaving(false)
     savingRef.current = false
 
     let cancelled = false
-    window.api.semester
-      .getAll()
-      .then((sems) => {
-        if (!cancelled) setExistingSemesters(sems)
+    Promise.all([window.api.semester.getAll(), window.api.grading.getProfiles()])
+      .then(([sems, profs]) => {
+        if (cancelled) return
+        setExistingSemesters(sems)
+        setGradingProfiles(profs)
+        const def = profs.find((p) => p.is_default === 1) ?? profs[0]
+        setGradingProfileId(def ? String(def.id) : '')
       })
       .catch(() => {
-        if (!cancelled) setExistingSemesters([])
+        if (!cancelled) {
+          setExistingSemesters([])
+          setGradingProfiles([])
+        }
       })
 
     const rafId = requestAnimationFrame(() => {
@@ -81,6 +94,10 @@ export default function NewSemesterModal({ open, onClose, onCreated }: NewSemest
       cancelled = true
       cancelAnimationFrame(rafId)
       window.removeEventListener('keydown', handleKeyDown)
+      if (previousFocusRef.current?.isConnected) {
+        previousFocusRef.current.focus()
+      }
+      previousFocusRef.current = null
     }
   }, [open])
 
@@ -119,10 +136,10 @@ export default function NewSemesterModal({ open, onClose, onCreated }: NewSemest
     if (
       !requirementInput.trim() ||
       !Number.isFinite(parsedReq) ||
-      parsedReq < 1 ||
+      parsedReq < 0 ||
       parsedReq > 100
     ) {
-      setError('Requirement must be between 1 and 100')
+      setError('Requirement must be between 0 and 100')
       return
     }
     if (workingDays.length === 0) {
@@ -134,13 +151,17 @@ export default function NewSemesterModal({ open, onClose, onCreated }: NewSemest
     setError('')
     try {
       const copyId = copyFromSemesterId ? Number(copyFromSemesterId) : null
+      const profId = gradingProfileId ? Number(gradingProfileId) : null
       const res = await window.api.semester.create({
         semesterName: trimmedName,
         startDate,
         endDate,
-        requirement: Math.min(100, Math.max(1, Math.round(parsedReq * 100) / 100)),
+        requirement: Math.min(100, Math.max(0, Math.round(parsedReq * 100) / 100)),
         workingDays,
         copyFromSemesterId: copyId && Number.isFinite(copyId) ? copyId : null,
+        gradingProfileId: profId && Number.isFinite(profId) ? profId : null,
+        trackingStartMode,
+        deferHistoricalBackfill: trackingStartMode === 'from_start',
       })
 
       clearUndoHistory()
@@ -169,7 +190,7 @@ export default function NewSemesterModal({ open, onClose, onCreated }: NewSemest
       }}
     >
       <div
-        className="w-full max-w-lg rounded-xl bg-white dark:bg-[#13161f] border border-slate-200/80 dark:border-white/[0.08] shadow-2xl shadow-slate-900/10 dark:shadow-black/50 overflow-hidden"
+        className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl bg-white dark:bg-[#13161f] border border-slate-200/80 dark:border-white/[0.08] shadow-2xl shadow-slate-900/10 dark:shadow-black/50"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -277,7 +298,7 @@ export default function NewSemesterModal({ open, onClose, onCreated }: NewSemest
               <input
                 id="new-sem-req"
                 type="number"
-                min={1}
+                min={0}
                 max={100}
                 step="any"
                 value={requirementInput}
@@ -367,6 +388,31 @@ export default function NewSemesterModal({ open, onClose, onCreated }: NewSemest
             </div>
           </div>
 
+          {gradingProfiles.length > 0 && (
+            <div>
+              <label
+                htmlFor="new-sem-grading"
+                className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+              >
+                Grading system profile
+              </label>
+              <select
+                id="new-sem-grading"
+                value={gradingProfileId}
+                onChange={(e) => setGradingProfileId(e.target.value)}
+                className="w-full border border-slate-200 dark:border-white/[0.1] rounded-lg px-3 py-2 text-sm
+                           bg-white dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100"
+              >
+                {gradingProfiles.map((p) => (
+                  <option key={p.id} value={String(p.id)}>
+                    {p.name}
+                    {p.is_default === 1 ? ' (Default)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {existingSemesters.length > 0 && (
             <div>
               <label
@@ -391,6 +437,54 @@ export default function NewSemesterModal({ open, onClose, onCreated }: NewSemest
               </select>
             </div>
           )}
+
+          <div>
+            <span className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+              Attendance tracking start
+            </span>
+            <div className="space-y-2">
+              {(
+                [
+                  {
+                    value: 'from_today' as const,
+                    title: 'Start tracking from today',
+                    desc: 'Only mark attendance from today onward. Past dates stay unmarked.',
+                  },
+                  {
+                    value: 'from_start' as const,
+                    title: 'Backfill from semester start (paused until timetable & holidays are ready)',
+                    desc: 'Keeps auto-backfill paused until you add your timetable and holidays.',
+                  },
+                ]
+              ).map((opt) => (
+                <label
+                  key={opt.value}
+                  className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                    trackingStartMode === opt.value
+                      ? 'border-[#4f46e5] bg-indigo-50/70 dark:border-[#6366f1] dark:bg-indigo-500/15'
+                      : 'border-slate-200 dark:border-white/[0.08] bg-slate-50/60 dark:bg-[#0b0d12]/60 hover:bg-slate-100/70 dark:hover:bg-[#1a1f2e]'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="new-sem-tracking-mode"
+                    value={opt.value}
+                    checked={trackingStartMode === opt.value}
+                    onChange={() => setTrackingStartMode(opt.value)}
+                    className="mt-0.5 text-[#4f46e5]"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                      {opt.title}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {opt.desc}
+                    </div>
+                  </div>
+                </label>
+              ))}
+            </div>
+          </div>
 
           {error && (
             <p className="text-xs font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-500/10 border border-red-200/80 dark:border-red-500/20 px-3 py-2 rounded-lg">

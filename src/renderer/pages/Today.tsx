@@ -2,8 +2,9 @@ import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { parseLocalDate, toLocalDateStr } from '../../shared/dateUtils'
 import type { AttendanceStatus, DayAttendanceSlot } from '../../shared/types'
 import { performAction } from '../utils/undoRedo'
+import AddOccurrenceModal from '../components/AddOccurrenceModal'
 import { toast } from '../components/Toast'
-import { IconCheck, IconX, IconBan, IconCalendar } from '../components/Icons'
+import { IconCheck, IconX, IconBan, IconCalendar, IconPlus } from '../components/Icons'
 
 function fmt12(hhmm: string) {
   const [h, m] = hhmm.split(':').map(Number)
@@ -54,6 +55,7 @@ export default function Today() {
   const [isHoliday, setIsHoliday] = useState(false)
   const [loading, setLoading] = useState(true)
   const [marking, setMarking] = useState(false)
+  const [addOccOpen, setAddOccOpen] = useState(false)
   const todayRef = useRef(today)
 
   const load = useCallback(async (dateToLoad = todayRef.current) => {
@@ -105,10 +107,14 @@ export default function Today() {
     rec: DayAttendanceSlot,
     nextStatus: AttendanceStatus | null
   ) => {
+    if (rec.slot_id === null && (rec.occurrence_id === null || rec.occurrence_id === undefined)) {
+      return
+    }
     try {
       await performAction({
         type: 'updateStatus',
         slotId: rec.slot_id,
+        occurrenceId: rec.occurrence_id ?? null,
         date: today,
         oldStatus: rec.id !== null ? rec.status : null,
         newStatus: nextStatus,
@@ -119,11 +125,15 @@ export default function Today() {
   }
 
   const markDayBatch = async (targetStatus: 'present' | 'absent') => {
-    if (records.length === 0) return
+    const actionable = records.filter(
+      (r) => r.slot_id !== null || (r.occurrence_id !== null && r.occurrence_id !== undefined)
+    )
+    if (actionable.length === 0) return
     setMarking(true)
     try {
-      const items = records.map((r) => ({
+      const items = actionable.map((r) => ({
         slotId: r.slot_id,
+        occurrenceId: r.occurrence_id ?? null,
         oldStatus: r.id !== null ? r.status : null,
         newStatus: targetStatus,
       }))
@@ -133,7 +143,7 @@ export default function Today() {
         items,
       })
       toast(
-        `Marked ${records.length} class${records.length !== 1 ? 'es' : ''} as ${targetStatus}`,
+        `Marked ${actionable.length} class${actionable.length !== 1 ? 'es' : ''} as ${targetStatus}`,
         'success'
       )
     } catch {
@@ -172,28 +182,42 @@ export default function Today() {
             {formatDate(today)}
           </p>
         </div>
-        {!isHoliday && records.length > 0 && (
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => void markDayBatch('present')}
-              disabled={marking}
-              className="btn-secondary text-xs"
-            >
-              <IconCheck size={14} />
-              All Present
-            </button>
-            <button
-              type="button"
-              onClick={() => void markDayBatch('absent')}
-              disabled={marking}
-              className="btn-danger text-xs"
-            >
-              <IconX size={14} />
-              All Absent
-            </button>
-          </div>
-        )}
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setAddOccOpen(true)}
+            className="btn-secondary text-xs"
+          >
+            <IconPlus size={14} />
+            Extra / Rescheduled
+          </button>
+          {!isHoliday &&
+            records.some(
+              (r) =>
+                r.slot_id !== null || (r.occurrence_id !== null && r.occurrence_id !== undefined)
+            ) && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void markDayBatch('present')}
+                  disabled={marking}
+                  className="btn-secondary text-xs"
+                >
+                  <IconCheck size={14} />
+                  All Present
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void markDayBatch('absent')}
+                  disabled={marking}
+                  className="btn-danger text-xs"
+                >
+                  <IconX size={14} />
+                  All Absent
+                </button>
+              </>
+            )}
+        </div>
       </div>
 
       {isHoliday && (
@@ -221,8 +245,18 @@ export default function Today() {
             Completed ({completed.length})
           </h2>
           <div className="space-y-2.5">
-            {completed.map((rec) => (
-              <LectureRow key={rec.slot_id} rec={rec} onSetStatus={setSlotStatus} />
+            {completed.map((rec, idx) => (
+              <LectureRow
+                key={
+                  rec.slot_id
+                    ? `slot-${rec.slot_id}`
+                    : rec.occurrence_id
+                    ? `occ-${rec.occurrence_id}`
+                    : `orphaned-${rec.id ?? idx}`
+                }
+                rec={rec}
+                onSetStatus={setSlotStatus}
+              />
             ))}
           </div>
         </div>
@@ -234,12 +268,30 @@ export default function Today() {
             Upcoming ({upcoming.length})
           </h2>
           <div className="space-y-2.5">
-            {upcoming.map((rec) => (
-              <LectureRow key={rec.slot_id} rec={rec} onSetStatus={setSlotStatus} dimmed />
+            {upcoming.map((rec, idx) => (
+              <LectureRow
+                key={
+                  rec.slot_id
+                    ? `slot-${rec.slot_id}`
+                    : rec.occurrence_id
+                    ? `occ-${rec.occurrence_id}`
+                    : `orphaned-${rec.id ?? idx}`
+                }
+                rec={rec}
+                onSetStatus={setSlotStatus}
+                dimmed
+              />
             ))}
           </div>
         </div>
       )}
+
+      <AddOccurrenceModal
+        open={addOccOpen}
+        defaultDate={today}
+        onClose={() => setAddOccOpen(false)}
+        onCreated={() => void load(today)}
+      />
     </div>
   )
 }
@@ -254,6 +306,8 @@ function LectureRow({
   dimmed?: boolean
 }) {
   const hasRecord = rec.id !== null && rec.status !== null
+  const isOrphaned =
+    rec.slot_id === null && (rec.occurrence_id === null || rec.occurrence_id === undefined)
 
   return (
     <div
@@ -266,6 +320,11 @@ function LectureRow({
           <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
             {rec.subject_name}
           </span>
+          {rec.occurrence_kind && (
+            <span className="badge bg-indigo-50 text-indigo-700 border border-indigo-200/70 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/25 text-[10px] uppercase tracking-wider">
+              {rec.occurrence_kind}
+            </span>
+          )}
           {!hasRecord ? (
             <span className="badge bg-slate-100 dark:bg-[#1a1f2e] text-slate-500 dark:text-slate-400 text-[10px] uppercase tracking-wider">
               Unmarked
@@ -290,9 +349,19 @@ function LectureRow({
               <button
                 key={status}
                 type="button"
-                title={isSelected ? `Click to clear ${label.toLowerCase()}` : `Mark ${label.toLowerCase()}`}
-                onClick={() => void onSetStatus(rec, isSelected ? null : status)}
-                className={`px-2.5 py-1.5 text-xs font-medium transition-colors border-r last:border-r-0 border-slate-200 dark:border-white/[0.1] flex items-center gap-1 ${
+                disabled={isOrphaned}
+                title={
+                  isOrphaned
+                    ? 'Archived/orphaned record'
+                    : isSelected
+                    ? `Click to clear ${label.toLowerCase()}`
+                    : `Mark ${label.toLowerCase()}`
+                }
+                onClick={() => {
+                  if (isOrphaned) return
+                  void onSetStatus(rec, isSelected ? null : status)
+                }}
+                className={`px-2.5 py-1.5 text-xs font-medium transition-colors border-r last:border-r-0 border-slate-200 dark:border-white/[0.1] flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed ${
                   isSelected
                     ? activeClass
                     : 'bg-white dark:bg-[#0b0d12] text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-[#1a1f2e]'

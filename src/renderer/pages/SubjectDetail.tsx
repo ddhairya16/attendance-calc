@@ -9,11 +9,13 @@ import ChapterRatingControl, {
 import ConfirmModal from '../components/ConfirmModal'
 import { toast } from '../components/Toast'
 import {
+  IconAlertTriangle,
   IconArrowLeft,
   IconBookMarked,
   IconCheck,
   IconPencil,
   IconPlus,
+  IconRefresh,
   IconTrash,
   IconX,
 } from '../components/Icons'
@@ -68,6 +70,7 @@ export default function SubjectDetail() {
   const [requirement, setRequirement] = useState(75)
   const [customMiss, setCustomMiss] = useState(1)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   // Chapters state
   const [newChapterName, setNewChapterName] = useState('')
@@ -106,12 +109,13 @@ export default function SubjectDetail() {
     if (window.history.state && window.history.state.idx > 0) {
       navigate(-1)
     } else {
-      navigate('/subjects')
+      navigate('/academics')
     }
   }
 
   const load = useCallback(async () => {
     const reqId = ++reqIdRef.current
+    setLoadError(null)
     try {
       if (!Number.isInteger(subjectId) || subjectId <= 0) {
         if (!mountedRef.current || reqId !== reqIdRef.current) return
@@ -128,7 +132,7 @@ export default function SubjectDetail() {
 
       const found = allStats.find((s) => s.subject.id === subjectId) ?? null
       setStats(found)
-      setRequirement(semester?.requirement ?? 75)
+      setRequirement(found?.requirement ?? semester?.requirement ?? 75)
 
       if (!found) {
         setChapters([])
@@ -138,9 +142,10 @@ export default function SubjectDetail() {
       const subjectChapters = await window.api.chapters.getBySubject(subjectId)
       if (!mountedRef.current || reqId !== reqIdRef.current) return
       setChapters(subjectChapters)
-    } catch {
+      setLoadError(null)
+    } catch (err) {
       if (mountedRef.current && reqId === reqIdRef.current) {
-        toast('Failed to load subject details', 'error')
+        setLoadError(err instanceof Error ? err.message : 'Failed to load subject details')
       }
     } finally {
       if (mountedRef.current && reqId === reqIdRef.current) {
@@ -302,6 +307,43 @@ export default function SubjectDetail() {
     )
   }
 
+  if (loadError && !stats) {
+    return (
+      <div className="p-6 max-w-3xl mx-auto">
+        <button
+          type="button"
+          onClick={handleBack}
+          className="inline-flex items-center gap-1.5 text-sm text-[#4f46e5] dark:text-indigo-400 hover:underline mb-4"
+        >
+          <IconArrowLeft size={14} />
+          Back
+        </button>
+        <div className="card p-6 text-center max-w-md mx-auto mt-4">
+          <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 ring-1 ring-inset ring-red-200/70 dark:bg-red-500/15 dark:text-red-400 dark:ring-red-500/20 flex items-center justify-center mx-auto mb-3">
+            <IconAlertTriangle size={20} />
+          </div>
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Could not load subject details
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4 break-words">
+            {loadError}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true)
+              void load()
+            }}
+            className="btn-primary text-xs"
+          >
+            <IconRefresh size={13} />
+            Retry
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   if (!stats) {
     return (
       <div className="p-6 max-w-3xl mx-auto">
@@ -351,9 +393,34 @@ export default function SubjectDetail() {
   const c = statusColors[status]
 
   const customSim = whatIfMiss(present, total, customMiss, requirement)
+  const shortComponents = (componentStats ?? []).filter((comp) => {
+    if (comp.total <= 0) return false
+    const compReq = comp.requirement ?? requirement
+    return (
+      comp.status === 'red' ||
+      comp.status === 'yellow' ||
+      (compReq > 0 && comp.percentage + 1e-9 < compReq)
+    )
+  })
 
   return (
     <div className="p-6 max-w-3xl mx-auto space-y-6">
+      {loadError && (
+        <div className="rounded-xl border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-red-700 dark:text-red-300 min-w-0">
+            <IconAlertTriangle size={15} className="flex-shrink-0" />
+            <span className="truncate">{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="btn-secondary text-xs py-1 px-2.5 flex-shrink-0"
+          >
+            <IconRefresh size={12} />
+            Retry
+          </button>
+        </div>
+      )}
       <div>
         <button
           type="button"
@@ -406,6 +473,29 @@ export default function SubjectDetail() {
           />
         </div>
       </div>
+
+      {shortComponents.length > 0 && (
+        <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 px-4 py-3 flex items-start gap-2.5">
+          <IconAlertTriangle
+            size={16}
+            className="text-amber-600 dark:text-amber-400 mt-0.5 flex-shrink-0"
+          />
+          <div className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+            <div className="font-semibold">
+              Component attendance shortage
+              {status === 'green' ? ' (overall subject % is on track)' : ''}
+            </div>
+            <div className="mt-0.5 tabular-nums">
+              {shortComponents
+                .map(
+                  (comp) =>
+                    `${comp.type}: ${comp.percentage.toFixed(1)}% (target ${comp.requirement ?? requirement}%)`
+                )
+                .join(' · ')}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Chapters & Comfort Rating */}
       <section className="card p-0 overflow-hidden" aria-labelledby="chapters-section-title">
@@ -632,9 +722,11 @@ export default function SubjectDetail() {
           { label: 'Requirement', value: `${requirement}%` },
           {
             label: 'Safe bunks remaining',
-            value: total === 0 ? '—' : safeBunks,
+            value: safeBunks === -1 ? '∞ (0% requirement)' : total === 0 ? '—' : safeBunks,
             valueClass:
-              total === 0
+              safeBunks === -1
+                ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                : total === 0
                 ? 'text-slate-500 dark:text-slate-400'
                 : safeBunks > 0
                 ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
@@ -677,28 +769,51 @@ export default function SubjectDetail() {
           </div>
           <div className="divide-y divide-slate-100 dark:divide-white/[0.06]">
             {componentStats.map((comp) => {
-              const compOk = comp.total === 0 || comp.percentage + 1e-9 >= requirement
+              const compReq = comp.requirement ?? requirement
+              const compOk = comp.total === 0 || compReq <= 0 || comp.percentage + 1e-9 >= compReq
+              const compSubLabel =
+                comp.safeBunks === -1
+                  ? '∞ safe bunks'
+                  : compOk && comp.total > 0 && comp.safeBunks !== undefined
+                  ? `${comp.safeBunks} safe bunk${comp.safeBunks !== 1 ? 's' : ''}`
+                  : comp.lecturesNeeded === -1
+                  ? '100% unreachable'
+                  : comp.lecturesNeeded && comp.lecturesNeeded > 0
+                  ? `Need ${comp.lecturesNeeded}`
+                  : null
               return (
                 <div
                   key={comp.type}
                   className="flex items-center justify-between px-4 py-3 gap-4"
                 >
                   <div>
-                    <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                      {comp.type}
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                        {comp.type}
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        Target {compReq}%
+                      </span>
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                       {comp.present}P · {comp.absent}A · {comp.cancelled}C ({comp.total} counted)
                     </div>
                   </div>
-                  <div
-                    className={`text-sm font-semibold tabular-nums ${
-                      compOk
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-red-600 dark:text-red-400'
-                    }`}
-                  >
-                    {comp.total > 0 ? `${comp.percentage.toFixed(1)}%` : '—'}
+                  <div className="text-right">
+                    <div
+                      className={`text-sm font-semibold tabular-nums ${
+                        compOk
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {comp.total > 0 ? `${comp.percentage.toFixed(1)}%` : '—'}
+                    </div>
+                    {compSubLabel && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        {compSubLabel}
+                      </div>
+                    )}
                   </div>
                 </div>
               )

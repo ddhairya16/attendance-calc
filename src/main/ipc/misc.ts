@@ -1,11 +1,17 @@
+import { randomUUID } from 'crypto'
 import fs from 'fs'
 import { ipcMain, shell } from 'electron'
 import { getDb } from '../db/database'
 import { getBackupsDir, listBackups, restoreBackup } from '../db/backup'
+import { validatePositiveInt } from '../repositories/timetableRepo'
 import { isValidDateStr } from '../../shared/dateUtils'
 import type {
+  AcademicEvent,
+  AcademicTask,
+  Assessment,
   AttendanceRecord,
   Chapter,
+  ClassOccurrence,
   ComponentType,
   DayOfWeek,
   ExportData,
@@ -73,10 +79,10 @@ function validateImportPayload(data: unknown): {
   if (
     typeof requirement !== 'number' ||
     !Number.isFinite(requirement) ||
-    requirement < 1 ||
+    requirement < 0 ||
     requirement > 100
   ) {
-    throw new Error('Requirement must be between 1 and 100 in import data')
+    throw new Error('Requirement must be between 0 and 100 in import data')
   }
 
   if (!Array.isArray(raw.subjects)) {
@@ -96,6 +102,20 @@ function validateImportPayload(data: unknown): {
     }
     if (!subject.has_lecture && !subject.has_practical && !subject.has_tutorial) {
       throw new Error('Every imported subject must have at least one component enabled')
+    }
+    for (const reqField of [
+      subject.requirement_override,
+      subject.lecture_requirement,
+      subject.practical_requirement,
+      subject.tutorial_requirement,
+    ]) {
+      if (
+        reqField !== undefined &&
+        reqField !== null &&
+        (typeof reqField !== 'number' || !Number.isFinite(reqField) || reqField < 0 || reqField > 100)
+      ) {
+        throw new Error('Subject requirement overrides must be between 0 and 100 in import data')
+      }
     }
     if (seenSubjectIds.has(subject.id)) {
       throw new Error(`Duplicate subject id in import data: ${subject.id}`)
@@ -221,21 +241,30 @@ export function registerMiscHandlers(): void {
     return { ok: true }
   })
 
-  // Export all data as JSON
-  ipcMain.handle('data:export', () => {
-    const semester = db()
-      .prepare(`SELECT * FROM semesters WHERE is_active = 1 ORDER BY id DESC LIMIT 1`)
-      .get() as { id: number } | undefined
+  // Export all data as JSON (for a specific semesterId if provided, or active semester)
+  ipcMain.handle('data:export', (_e, semesterId?: number) => {
+    let semesterData: Record<string, unknown> & { id: number }
 
-    if (!semester) throw new Error('No active semester')
+    if (semesterId !== undefined && semesterId !== null) {
+      validatePositiveInt(semesterId, 'semester id')
+      const found = db()
+        .prepare(`SELECT * FROM semesters WHERE id = ?`)
+        .get(semesterId) as (Record<string, unknown> & { id: number }) | undefined
+      if (!found) throw new Error('Semester not found')
+      semesterData = found
+    } else {
+      const active = db()
+        .prepare(`SELECT * FROM semesters WHERE is_active = 1 AND is_archived = 0 ORDER BY id DESC LIMIT 1`)
+        .get() as (Record<string, unknown> & { id: number }) | undefined
+      if (!active) throw new Error('No active semester')
+      semesterData = active
+    }
 
-    const semesterData = db()
-      .prepare(`SELECT * FROM semesters WHERE id = ?`)
-      .get(semester.id)
+    const targetSemId = semesterData.id
 
     const subjects = db()
       .prepare(`SELECT * FROM subjects WHERE semester_id = ?`)
-      .all(semester.id) as Subject[]
+      .all(targetSemId) as Subject[]
 
     const slots = db()
       .prepare(
@@ -243,20 +272,15 @@ export function registerMiscHandlers(): void {
          JOIN subjects s ON s.id = ts.subject_id
          WHERE s.semester_id = ?`
       )
-      .all(semester.id) as TimetableSlot[]
+      .all(targetSemId) as TimetableSlot[]
 
     const attendance = db()
-      .prepare(
-        `SELECT a.* FROM attendance a
-         JOIN timetable_slots ts ON ts.id = a.slot_id
-         JOIN subjects s ON s.id = ts.subject_id
-         WHERE s.semester_id = ?`
-      )
-      .all(semester.id) as AttendanceRecord[]
+      .prepare(`SELECT a.* FROM attendance a WHERE a.semester_id = ?`)
+      .all(targetSemId) as AttendanceRecord[]
 
     const holidays = db()
       .prepare(`SELECT * FROM holidays WHERE semester_id = ?`)
-      .all(semester.id) as Holiday[]
+      .all(targetSemId) as Holiday[]
 
     const chapters = db()
       .prepare(
@@ -265,17 +289,53 @@ export function registerMiscHandlers(): void {
          WHERE s.semester_id = ?
          ORDER BY c.subject_id ASC, c.sort_order ASC, c.id ASC`
       )
-      .all(semester.id) as Chapter[]
+      .all(targetSemId) as Chapter[]
+
+    const classOccurrences = db()
+      .prepare(
+        `SELECT * FROM class_occurrences
+         WHERE semester_id = ?
+         ORDER BY date ASC, start_time ASC, id ASC`
+      )
+      .all(targetSemId) as ClassOccurrence[]
+
+    const assessments = db()
+      .prepare(
+        `SELECT * FROM assessments
+         WHERE semester_id = ?
+         ORDER BY subject_id ASC, sort_order ASC, id ASC`
+      )
+      .all(targetSemId) as Assessment[]
+
+    const events = db()
+      .prepare(
+        `SELECT * FROM academic_events
+         WHERE semester_id = ?
+         ORDER BY date ASC, id ASC`
+      )
+      .all(targetSemId) as AcademicEvent[]
+
+    const tasks = db()
+      .prepare(
+        `SELECT * FROM tasks
+         WHERE semester_id = ?
+         ORDER BY id ASC`
+      )
+      .all(targetSemId) as AcademicTask[]
 
     const exportData: ExportData = {
       version: '1.0.0',
       exportedAt: new Date().toISOString(),
-      semester: semesterData as ExportData['semester'],
+      semester: semesterData as unknown as ExportData['semester'],
       subjects,
       slots,
       attendance,
       holidays,
       chapters,
+      classOccurrences,
+      assessments,
+      events,
+      tasks,
     }
 
     return exportData
@@ -290,8 +350,8 @@ export function registerMiscHandlers(): void {
 
       const semResult = db()
         .prepare(
-          `INSERT INTO semesters (name, start_date, end_date, working_days, requirement, is_active)
-           VALUES (?, ?, ?, ?, ?, 1)`
+          `INSERT INTO semesters (name, start_date, end_date, working_days, requirement, is_active, is_archived)
+           VALUES (?, ?, ?, ?, ?, 1, 0)`
         )
         .run(
           valid.semesterName,
@@ -306,11 +366,16 @@ export function registerMiscHandlers(): void {
       const subjectIdMap = new Map<number, number>()
 
       const insertSubject = db().prepare(
-        `INSERT INTO subjects (semester_id, name, has_lecture, has_practical, has_tutorial)
-         VALUES (?, ?, ?, ?, ?)`
+        `INSERT INTO subjects (
+           semester_id, name, has_lecture, has_practical, has_tutorial,
+           requirement_override, lecture_requirement, practical_requirement, tutorial_requirement,
+           is_archived
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
       )
 
       for (const subject of valid.subjects) {
+        if (subject.is_archived === 1) continue
         const hasLecture = subject.has_lecture ? 1 : 0
         const hasPractical = subject.has_practical ? 1 : 0
         const hasTutorial = subject.has_tutorial ? 1 : 0
@@ -319,20 +384,27 @@ export function registerMiscHandlers(): void {
           subject.name.trim(),
           hasLecture,
           hasPractical,
-          hasTutorial
+          hasTutorial,
+          subject.requirement_override ?? null,
+          subject.lecture_requirement ?? null,
+          subject.practical_requirement ?? null,
+          subject.tutorial_requirement ?? null
         )
         subjectIdMap.set(subject.id, Number(r.lastInsertRowid))
       }
 
       const insertSlot = db().prepare(
-        `INSERT INTO timetable_slots (subject_id, type, day, start_time, end_time)
-         VALUES (?, ?, ?, ?, ?)`
+        `INSERT INTO timetable_slots (
+           subject_id, type, day, start_time, end_time,
+           schedule_group_id, version, effective_from, effective_to, is_archived
+         ) VALUES (?, ?, ?, ?, ?, ?, 1, NULL, NULL, 0)`
       )
 
       for (const slot of valid.slots) {
+        if (slot.is_archived === 1) continue
         const newSubjectId = subjectIdMap.get(slot.subject_id)
         if (!newSubjectId) continue
-        insertSlot.run(newSubjectId, slot.type, slot.day, slot.start_time, slot.end_time)
+        insertSlot.run(newSubjectId, slot.type, slot.day, slot.start_time, slot.end_time, randomUUID())
       }
 
       const insertHoliday = db().prepare(

@@ -6,11 +6,11 @@ import { ToastContainer, toast } from './components/Toast'
 import { IconAlertTriangle, IconRefresh } from './components/Icons'
 import Dashboard from './pages/Dashboard'
 import Today from './pages/Today'
-import SubjectsPage from './pages/Subjects'
+import AcademicsPage from './pages/Academics'
 import SubjectDetail from './pages/SubjectDetail'
-import TimetablePage from './pages/Timetable'
 import CanIBunk from './pages/CanIBunk'
 import CalendarPage from './pages/Calendar'
+import TasksRevisionPage from './pages/TasksRevision'
 import HistoryPage from './pages/History'
 import SettingsPage from './pages/Settings'
 import SetupWizard from './pages/SetupWizard'
@@ -48,7 +48,7 @@ export default function App() {
   // Subscribe to main-process auto-attendance updates and sync on focus/visibility
   useEffect(() => {
     const unsubscribeAuto = window.api.attendance.onAutoUpdated(({ markedCount }) => {
-      window.dispatchEvent(new CustomEvent('attendance-changed'))
+      window.dispatchEvent(new CustomEvent('attendance-changed', { detail: { background: true } }))
       if (markedCount > 0) {
         toast(
           `Auto-marked ${markedCount} lecture${markedCount !== 1 ? 's' : ''} as present`,
@@ -64,7 +64,7 @@ export default function App() {
       try {
         const { markedCount } = await window.api.attendance.sync()
         if (markedCount > 0) {
-          window.dispatchEvent(new CustomEvent('attendance-changed'))
+          window.dispatchEvent(new CustomEvent('attendance-changed', { detail: { background: true } }))
           toast(
             `Auto-marked ${markedCount} lecture${markedCount !== 1 ? 's' : ''} as present`,
             'success'
@@ -166,11 +166,15 @@ export default function App() {
             <Route path="/" element={<Layout theme={theme} onThemeChange={handleThemeChange} />}>
               <Route index element={<Dashboard />} />
               <Route path="today" element={<Today />} />
-              <Route path="subjects" element={<SubjectsPage />} />
+              <Route path="academics" element={<AcademicsPage />} />
+              <Route path="academics/timetable" element={<AcademicsPage />} />
+              <Route path="academics/grades" element={<AcademicsPage />} />
+              <Route path="subjects" element={<AcademicsPage />} />
               <Route path="subjects/:id" element={<SubjectDetail />} />
-              <Route path="timetable" element={<TimetablePage />} />
+              <Route path="timetable" element={<AcademicsPage />} />
               <Route path="bunk" element={<CanIBunk />} />
               <Route path="calendar" element={<CalendarPage />} />
+              <Route path="tasks" element={<TasksRevisionPage />} />
               <Route path="history" element={<HistoryPage />} />
               <Route path="settings" element={<SettingsPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />

@@ -1,17 +1,24 @@
-import { app, BrowserWindow, ipcMain, Menu, powerMonitor } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor } from 'electron'
 import net from 'net'
 import path from 'path'
-import { closeDb, initDb } from './db/database'
-import { runMigrations } from './db/migrations'
-import { createBackup } from './db/backup'
+import { closeDb, getDb, getSchemaVersion, initDb, isDbMaintenanceLocked } from './db/database'
+import {
+  CURRENT_SCHEMA_VERSION,
+  IncompatibleDatabaseVersionError,
+  runMigrations,
+} from './db/migrations'
+import { createBackup, createPreMigrationBackup, recoverPendingRestore } from './db/backup'
 import { runAutoAttendance } from './services/attendanceEngine'
 import { toLocalDateStr } from '../shared/dateUtils'
 import { registerSemesterHandlers } from './ipc/semester'
 import { registerSubjectHandlers } from './ipc/subjects'
 import { registerTimetableHandlers } from './ipc/timetable'
+import { registerOccurrenceHandlers } from './ipc/occurrences'
 import { registerAttendanceHandlers } from './ipc/attendance'
 import { registerHolidayHandlers } from './ipc/holidays'
 import { registerChapterHandlers } from './ipc/chapters'
+import { registerGradingHandlers } from './ipc/grading'
+import { registerPlannerHandlers } from './ipc/planner'
 import { registerMiscHandlers } from './ipc/misc'
 
 const PRELOAD_PATH = path.join(__dirname, 'preload.js')
@@ -43,6 +50,10 @@ function isViteDevServerRunning(): Promise<boolean> {
 }
 
 function syncAutoAttendance(force: boolean): void {
+  if (isDbMaintenanceLocked()) {
+    return
+  }
+
   const nowMs = Date.now()
   const todayStr = toLocalDateStr(new Date())
   const dateRolledOver = todayStr !== lastKnownDate
@@ -68,7 +79,21 @@ function syncAutoAttendance(force: boolean): void {
   }
 }
 
+function getSavedTheme(): 'light' | 'dark' {
+  try {
+    const row = getDb()
+      .prepare(`SELECT value FROM app_meta WHERE key = 'theme'`)
+      .get() as { value: string } | undefined
+    return row?.value === 'dark' ? 'dark' : 'light'
+  } catch {
+    return 'light'
+  }
+}
+
 async function createWindow(): Promise<BrowserWindow> {
+  const theme = getSavedTheme()
+  const backgroundColor = theme === 'dark' ? '#0b0d12' : '#f8fafc'
+
   const win = new BrowserWindow({
     width: 1200,
     height: 800,
@@ -78,9 +103,9 @@ async function createWindow(): Promise<BrowserWindow> {
       preload: PRELOAD_PATH,
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false, // needed for better-sqlite3 via preload
+      sandbox: true,
     },
-    backgroundColor: '#ffffff',
+    backgroundColor,
     show: false, // show after ready-to-show to avoid flash
     title: 'Attendance Tracker',
     autoHideMenuBar: true,
@@ -116,20 +141,48 @@ async function createWindow(): Promise<BrowserWindow> {
 }
 
 app.whenReady().then(async () => {
-  // 1. Initialize database and run schema migrations (idempotent)
-  initDb()
-  runMigrations()
+  // 1. Recover any interrupted restore, initialize database, snapshot before migrating, and run migrations
+  try {
+    const recovery = recoverPendingRestore()
+    if (recovery.recovered) {
+      console.warn(`[backup] Startup recovery executed: ${recovery.action}`)
+    }
+    initDb()
+    const currentVersion = getSchemaVersion()
+    if (currentVersion > CURRENT_SCHEMA_VERSION) {
+      throw new IncompatibleDatabaseVersionError(currentVersion, CURRENT_SCHEMA_VERSION)
+    }
+    if (currentVersion < CURRENT_SCHEMA_VERSION) {
+      await createPreMigrationBackup(currentVersion)
+    }
+    runMigrations()
 
-  // 2. Create consistent online backup before modifying records
-  await createBackup()
+    // 2. Create consistent online backup before modifying records
+    await createBackup()
+  } catch (err) {
+    console.error('[startup] Fatal database error:', err)
+    const message =
+      err instanceof IncompatibleDatabaseVersionError
+        ? err.message
+        : `Failed to initialize or migrate the database.\n\n${
+            err instanceof Error ? err.message : String(err)
+          }`
+    dialog.showErrorBox('Database Initialization Error', message)
+    closeDb()
+    app.quit()
+    return
+  }
 
   // 3. Register ALL IPC handlers BEFORE creating the window
   registerSemesterHandlers()
   registerSubjectHandlers()
   registerTimetableHandlers()
+  registerOccurrenceHandlers()
   registerAttendanceHandlers()
   registerHolidayHandlers()
   registerChapterHandlers()
+  registerGradingHandlers()
+  registerPlannerHandlers()
   registerMiscHandlers()
   ipcMain.handle('app:getVersion', () => app.getVersion())
 

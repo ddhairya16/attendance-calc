@@ -1,17 +1,24 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { toLocalDateStr } from '../../shared/dateUtils'
+import { getPresetConfig, normalizeAndValidateGradingConfig } from '../../shared/gradeMath'
 import type {
   BackupInfo,
   DayOfWeek,
   ExportData,
+  GradingProfile,
+  GradingScaleConfig,
   Holiday,
+  HolidayImpactSummary,
+  PurgeSummary,
   Semester,
 } from '../../shared/types'
 import ConfirmModal from '../components/ConfirmModal'
+import GradingProfileEditor from '../components/GradingProfileEditor'
 import NewSemesterModal from '../components/NewSemesterModal'
 import { toast } from '../components/Toast'
 import { clearUndoHistory } from '../utils/undoRedo'
 import {
+  IconAlertTriangle,
   IconDownload,
   IconUpload,
   IconFolderOpen,
@@ -19,6 +26,7 @@ import {
   IconPlus,
   IconPlusCircle,
   IconPencil,
+  IconRefresh,
   IconTrash,
   IconSun,
   IconMoon,
@@ -74,7 +82,7 @@ function isValidImportObject(data: unknown): data is ExportData {
   if (d.semester.end_date <= d.semester.start_date) return false
   if (
     typeof d.semester.requirement !== 'number' ||
-    d.semester.requirement < 1 ||
+    d.semester.requirement < 0 ||
     d.semester.requirement > 100
   ) {
     return false
@@ -103,6 +111,13 @@ export default function SettingsPage() {
   const [appVersion, setAppVersion] = useState<string>('')
   const [theme, setTheme] = useState<'light' | 'dark'>('light')
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+
+  // Grading profiles
+  const [gradingProfiles, setGradingProfiles] = useState<GradingProfile[]>([])
+  const [editingProfileId, setEditingProfileId] = useState<number | 'new' | null>(null)
+  const [profileDraft, setProfileDraft] = useState<GradingScaleConfig>(() => getPresetConfig('gpa_4'))
+  const [savingProfile, setSavingProfile] = useState(false)
 
   // New semester modal
   const [newSemModalOpen, setNewSemModalOpen] = useState(false)
@@ -134,15 +149,50 @@ export default function SettingsPage() {
 
   // Confirm modals
   const [deleteHolTarget, setDeleteHolTarget] = useState<Holiday | null>(null)
+  const [deleteHolImpact, setDeleteHolImpact] = useState<HolidayImpactSummary | null>(null)
+  const [deleteRebackfillDates, setDeleteRebackfillDates] = useState(false)
   const [deletingHol, setDeletingHol] = useState(false)
+  const [holidayImpactPrompt, setHolidayImpactPrompt] = useState<{
+    mode: 'create' | 'update'
+    holidayId: number | null
+    payload: {
+      name: string
+      startDate: string
+      endDate: string
+      type: Holiday['type']
+    }
+    impact: HolidayImpactSummary
+  } | null>(null)
+  const [rebackfillRemovedDates, setRebackfillRemovedDates] = useState(false)
   const [restoreTarget, setRestoreTarget] = useState<BackupInfo | null>(null)
   const [restoring, setRestoring] = useState(false)
   const [pendingImportData, setPendingImportData] = useState<ExportData | null>(null)
   const [importing, setImporting] = useState(false)
+  const [busySemId, setBusySemId] = useState<number | null>(null)
+  const [purgeSemTarget, setPurgeSemTarget] = useState<Semester | null>(null)
+  const [purgeSemSummary, setPurgeSemSummary] = useState<PurgeSummary | null>(null)
+  const [loadingPurgeSemSummary, setLoadingPurgeSemSummary] = useState(false)
+  const [purgeSemConfirmName, setPurgeSemConfirmName] = useState('')
+  const [purgingSem, setPurgingSem] = useState(false)
 
   const reqIdRef = useRef(0)
+  const purgeSemReqIdRef = useRef(0)
   const mountedRef = useRef(true)
   const skipNextAttendanceEventRef = useRef(false)
+  const editSemRef = useRef(editSem)
+  editSemRef.current = editSem
+  const purgeSemInputRef = useRef<HTMLInputElement>(null)
+  const purgeSemPrevFocusRef = useRef<HTMLElement | null>(null)
+  const purgingSemRef = useRef(purgingSem)
+  purgingSemRef.current = purgingSem
+  const holImpactCancelRef = useRef<HTMLButtonElement>(null)
+  const holImpactPrevFocusRef = useRef<HTMLElement | null>(null)
+  const savingHolRef = useRef(savingHol)
+  savingHolRef.current = savingHol
+  const deleteHolCancelRef = useRef<HTMLButtonElement>(null)
+  const deleteHolPrevFocusRef = useRef<HTMLElement | null>(null)
+  const deletingHolRef = useRef(deletingHol)
+  deletingHolRef.current = deletingHol
 
   useEffect(() => {
     mountedRef.current = true
@@ -151,14 +201,91 @@ export default function SettingsPage() {
     }
   }, [])
 
+  useEffect(() => {
+    if (!purgeSemTarget) return
+    purgeSemPrevFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const rafId = requestAnimationFrame(() => {
+      purgeSemInputRef.current?.focus()
+    })
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !purgingSemRef.current) {
+        e.preventDefault()
+        setPurgeSemTarget(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      cancelAnimationFrame(rafId)
+      window.removeEventListener('keydown', onKeyDown)
+      if (purgeSemPrevFocusRef.current?.isConnected) {
+        purgeSemPrevFocusRef.current.focus()
+      }
+      purgeSemPrevFocusRef.current = null
+    }
+  }, [purgeSemTarget])
+
+  useEffect(() => {
+    if (!holidayImpactPrompt) return
+    holImpactPrevFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const rafId = requestAnimationFrame(() => {
+      holImpactCancelRef.current?.focus()
+    })
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !savingHolRef.current) {
+        e.preventDefault()
+        setHolidayImpactPrompt(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      cancelAnimationFrame(rafId)
+      window.removeEventListener('keydown', onKeyDown)
+      if (holImpactPrevFocusRef.current?.isConnected) {
+        holImpactPrevFocusRef.current.focus()
+      }
+      holImpactPrevFocusRef.current = null
+    }
+  }, [holidayImpactPrompt])
+
+  useEffect(() => {
+    if (!deleteHolTarget) return
+    deleteHolPrevFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const rafId = requestAnimationFrame(() => {
+      deleteHolCancelRef.current?.focus()
+    })
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deletingHolRef.current) {
+        e.preventDefault()
+        setDeleteHolTarget(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      cancelAnimationFrame(rafId)
+      window.removeEventListener('keydown', onKeyDown)
+      if (deleteHolPrevFocusRef.current?.isConnected) {
+        deleteHolPrevFocusRef.current.focus()
+      }
+      deleteHolPrevFocusRef.current = null
+    }
+  }, [deleteHolTarget])
+
   const resetTransientForms = useCallback(() => {
     setEditSem(false)
     setSemError('')
     setShowHolForm(false)
     setEditHolId(null)
     setHolError('')
+    setHolidayImpactPrompt(null)
     setDeleteHolTarget(null)
+    setDeleteHolImpact(null)
     setPendingImportData(null)
+    setPurgeSemTarget(null)
+    setPurgeSemSummary(null)
+    setPurgeSemConfirmName('')
   }, [])
 
   const populateSemForm = useCallback((sem: Semester | null) => {
@@ -177,26 +304,32 @@ export default function SettingsPage() {
 
   const load = useCallback(async () => {
     const reqId = ++reqIdRef.current
+    setLoadError(null)
     try {
-      const [sem, sems, hols, bups, ver, savedTheme] = await Promise.all([
+      const [sem, sems, hols, bups, ver, savedTheme, profs] = await Promise.all([
         window.api.semester.getActive(),
         window.api.semester.getAll(),
         window.api.holidays.getAll(),
         window.api.backups.list(),
         window.api.app.getVersion(),
         window.api.settings.getTheme(),
+        window.api.grading.getProfiles(),
       ])
       if (!mountedRef.current || reqId !== reqIdRef.current) return
       setSemester(sem)
       setAllSemesters(sems)
-      populateSemForm(sem)
+      if (!editSemRef.current) {
+        populateSemForm(sem)
+      }
       setHolidays(hols)
       setBackups(bups)
       setAppVersion(ver)
       setTheme(savedTheme)
-    } catch {
+      setGradingProfiles(profs)
+      setLoadError(null)
+    } catch (err) {
       if (mountedRef.current && reqId === reqIdRef.current) {
-        toast('Failed to load settings', 'error')
+        setLoadError(err instanceof Error ? err.message : 'Failed to load settings')
       }
     } finally {
       if (mountedRef.current && reqId === reqIdRef.current) {
@@ -216,12 +349,17 @@ export default function SettingsPage() {
         setTheme(next)
       }
     }
-    const onAttendanceChanged = () => {
+    const onAttendanceChanged = (e: Event) => {
       if (skipNextAttendanceEventRef.current) {
         skipNextAttendanceEventRef.current = false
         return
       }
-      resetTransientForms()
+      const isBackground = Boolean(
+        (e as CustomEvent<{ background?: boolean }>)?.detail?.background
+      )
+      if (!isBackground) {
+        resetTransientForms()
+      }
       void load()
     }
     window.addEventListener('theme-changed', onThemeChanged)
@@ -254,8 +392,8 @@ export default function SettingsPage() {
       return
     }
     const req = Number(semForm.requirement)
-    if (!semForm.requirement.trim() || !Number.isFinite(req) || req < 1 || req > 100) {
-      setSemError('Requirement must be between 1 and 100')
+    if (!semForm.requirement.trim() || !Number.isFinite(req) || req < 0 || req > 100) {
+      setSemError('Requirement must be between 0 and 100')
       return
     }
     if (semForm.workingDays.length === 0) {
@@ -314,6 +452,87 @@ export default function SettingsPage() {
     }
   }
 
+  const handleArchiveSemester = async (s: Semester) => {
+    if (s.is_active === 1 || busySemId !== null) return
+    setBusySemId(s.id)
+    try {
+      await window.api.semester.archive(s.id)
+      if (!mountedRef.current) return
+      toast(`Archived "${s.name}"`, 'info')
+      skipNextAttendanceEventRef.current = true
+      window.dispatchEvent(new CustomEvent('attendance-changed'))
+      window.dispatchEvent(new CustomEvent('chapters-changed'))
+      await load()
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Failed to archive semester', 'error')
+    } finally {
+      if (mountedRef.current) setBusySemId(null)
+    }
+  }
+
+  const handleRestoreSemester = async (s: Semester) => {
+    if (busySemId !== null) return
+    setBusySemId(s.id)
+    try {
+      await window.api.semester.restore(s.id)
+      if (!mountedRef.current) return
+      toast(`Restored "${s.name}"`, 'success')
+      skipNextAttendanceEventRef.current = true
+      window.dispatchEvent(new CustomEvent('attendance-changed'))
+      window.dispatchEvent(new CustomEvent('chapters-changed'))
+      await load()
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Failed to restore semester', 'error')
+    } finally {
+      if (mountedRef.current) setBusySemId(null)
+    }
+  }
+
+  const openSemesterPurgeDialog = async (s: Semester) => {
+    if (s.is_active === 1) return
+    const reqId = ++purgeSemReqIdRef.current
+    setPurgeSemTarget(s)
+    setPurgeSemSummary(null)
+    setPurgeSemConfirmName('')
+    setLoadingPurgeSemSummary(true)
+    try {
+      const summary = await window.api.semester.getPurgeSummary(s.id)
+      if (!mountedRef.current || reqId !== purgeSemReqIdRef.current) return
+      setPurgeSemSummary(summary)
+    } catch {
+      if (mountedRef.current && reqId === purgeSemReqIdRef.current) {
+        toast('Failed to load semester deletion summary', 'error')
+        setPurgeSemTarget(null)
+      }
+    } finally {
+      if (mountedRef.current && reqId === purgeSemReqIdRef.current) {
+        setLoadingPurgeSemSummary(false)
+      }
+    }
+  }
+
+  const confirmPurgeSemester = async () => {
+    if (!purgeSemTarget || purgeSemConfirmName !== purgeSemTarget.name || purgingSem) return
+    setPurgingSem(true)
+    try {
+      await window.api.semester.purge(purgeSemTarget.id)
+      clearUndoHistory()
+      if (!mountedRef.current) return
+      toast(`Permanently deleted "${purgeSemTarget.name}"`, 'success')
+      setPurgeSemTarget(null)
+      setPurgeSemSummary(null)
+      setPurgeSemConfirmName('')
+      skipNextAttendanceEventRef.current = true
+      window.dispatchEvent(new CustomEvent('attendance-changed'))
+      window.dispatchEvent(new CustomEvent('chapters-changed'))
+      await load()
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Failed to permanently delete semester', 'error')
+    } finally {
+      if (mountedRef.current) setPurgingSem(false)
+    }
+  }
+
   const toggleWorkingDay = (day: DayOfWeek) => {
     setSemForm((f) => ({
       ...f,
@@ -343,6 +562,87 @@ export default function SettingsPage() {
     setShowHolForm(true)
   }
 
+  const commitHolidaySave = async (options: {
+    mode: 'create' | 'update'
+    holidayId: number | null
+    payload: {
+      name: string
+      startDate: string
+      endDate: string
+      type: Holiday['type']
+    }
+    confirmRemoveAutoMarked: boolean
+    rebackfillRemoved: boolean
+  }) => {
+    setSavingHol(true)
+    setHolError('')
+    try {
+      if (options.mode === 'update' && options.holidayId !== null) {
+        const res = await window.api.holidays.update(options.holidayId, {
+          ...options.payload,
+          confirmRemoveAutoMarked: options.confirmRemoveAutoMarked,
+          rebackfillRemovedDates: options.rebackfillRemoved,
+        })
+        if (res.requiresConfirmation && !options.confirmRemoveAutoMarked) {
+          setHolidayImpactPrompt({
+            mode: 'update',
+            holidayId: options.holidayId,
+            payload: options.payload,
+            impact: {
+              autoMarkedCount: res.autoMarkedCount ?? 0,
+              manualCount: 0,
+              removedDates: [],
+            },
+          })
+          setRebackfillRemovedDates(false)
+          return
+        }
+        toast(
+          res.rebackfilledCount && res.rebackfilledCount > 0
+            ? `Holiday updated — re-backfilled ${res.rebackfilledCount} class${res.rebackfilledCount !== 1 ? 'es' : ''}`
+            : 'Holiday updated',
+          'success'
+        )
+      } else {
+        const res = await window.api.holidays.create({
+          ...options.payload,
+          confirmRemoveAutoMarked: options.confirmRemoveAutoMarked,
+        })
+        if (res.requiresConfirmation && !options.confirmRemoveAutoMarked) {
+          setHolidayImpactPrompt({
+            mode: 'create',
+            holidayId: null,
+            payload: options.payload,
+            impact: {
+              autoMarkedCount: res.autoMarkedCount ?? 0,
+              manualCount: 0,
+              removedDates: [],
+            },
+          })
+          setRebackfillRemovedDates(false)
+          return
+        }
+        toast('Holiday added', 'success')
+      }
+      if (!mountedRef.current) return
+      setHolidayImpactPrompt(null)
+      setShowHolForm(false)
+      setEditHolId(null)
+      skipNextAttendanceEventRef.current = true
+      window.dispatchEvent(new CustomEvent('attendance-changed'))
+      await load()
+    } catch (e) {
+      if (mountedRef.current) {
+        setHolError(e instanceof Error ? e.message : 'Failed to save holiday')
+        setHolidayImpactPrompt(null)
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSavingHol(false)
+      }
+    }
+  }
+
   const saveHoliday = async () => {
     const trimmedName = holForm.name.trim()
     if (!trimmedName) {
@@ -359,36 +659,69 @@ export default function SettingsPage() {
       return
     }
 
+    const payload = {
+      name: trimmedName,
+      startDate: holForm.startDate,
+      endDate,
+      type: holForm.type,
+    }
+    const mode = editHolId !== null ? 'update' : 'create'
+
     setSavingHol(true)
     setHolError('')
     try {
-      const payload = {
-        name: trimmedName,
-        startDate: holForm.startDate,
-        endDate,
-        type: holForm.type,
-      }
-      if (editHolId !== null) {
-        await window.api.holidays.update(editHolId, payload)
-        toast('Holiday updated', 'success')
-      } else {
-        await window.api.holidays.create(payload)
-        toast('Holiday added', 'success')
-      }
+      const impact = await window.api.holidays.previewImpact({
+        id: editHolId ?? undefined,
+        startDate: payload.startDate,
+        endDate: payload.endDate,
+        action: mode,
+      })
       if (!mountedRef.current) return
-      setShowHolForm(false)
-      setEditHolId(null)
-      skipNextAttendanceEventRef.current = true
-      window.dispatchEvent(new CustomEvent('attendance-changed'))
-      await load()
+
+      if (impact.autoMarkedCount > 0 || (mode === 'update' && impact.removedDates.length > 0)) {
+        setRebackfillRemovedDates(false)
+        setHolidayImpactPrompt({
+          mode,
+          holidayId: editHolId,
+          payload,
+          impact,
+        })
+        setSavingHol(false)
+        return
+      }
     } catch (e) {
       if (mountedRef.current) {
-        setHolError(e instanceof Error ? e.message : 'Failed to save holiday')
-      }
-    } finally {
-      if (mountedRef.current) {
+        setHolError(e instanceof Error ? e.message : 'Failed to preview holiday impact')
         setSavingHol(false)
       }
+      return
+    }
+
+    await commitHolidaySave({
+      mode,
+      holidayId: editHolId,
+      payload,
+      confirmRemoveAutoMarked: false,
+      rebackfillRemoved: false,
+    })
+  }
+
+  const openDeleteHolidayDialog = async (h: Holiday) => {
+    setDeleteHolTarget(h)
+    setDeleteHolImpact(null)
+    setDeleteRebackfillDates(false)
+    try {
+      const impact = await window.api.holidays.previewImpact({
+        id: h.id,
+        startDate: h.start_date,
+        endDate: h.end_date,
+        action: 'delete',
+      })
+      if (mountedRef.current) {
+        setDeleteHolImpact(impact)
+      }
+    } catch {
+      // Non-fatal: user can still confirm delete without preview counts
     }
   }
 
@@ -396,15 +729,23 @@ export default function SettingsPage() {
     if (!deleteHolTarget) return
     setDeletingHol(true)
     try {
-      await window.api.holidays.delete(deleteHolTarget.id)
+      const res = await window.api.holidays.delete(deleteHolTarget.id, {
+        rebackfillDates: deleteRebackfillDates,
+      })
       if (!mountedRef.current) return
       if (editHolId === deleteHolTarget.id) {
         setShowHolForm(false)
         setEditHolId(null)
         setHolError('')
       }
-      toast(`Deleted "${deleteHolTarget.name}"`, 'success')
+      toast(
+        res.rebackfilledCount && res.rebackfilledCount > 0
+          ? `Deleted "${deleteHolTarget.name}" — re-backfilled ${res.rebackfilledCount} class${res.rebackfilledCount !== 1 ? 'es' : ''}`
+          : `Deleted "${deleteHolTarget.name}"`,
+        'success'
+      )
       setDeleteHolTarget(null)
+      setDeleteHolImpact(null)
       skipNextAttendanceEventRef.current = true
       window.dispatchEvent(new CustomEvent('attendance-changed'))
       await load()
@@ -417,9 +758,9 @@ export default function SettingsPage() {
     }
   }
 
-  const handleExport = async () => {
+  const handleExport = async (semesterId?: number) => {
     try {
-      const data = await window.api.data.export()
+      const data = await window.api.data.export(semesterId)
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -526,8 +867,55 @@ export default function SettingsPage() {
     )
   }
 
+  if (loadError && !semester && allSemesters.length === 0) {
+    return (
+      <div className="p-6 max-w-2xl mx-auto">
+        <div className="card p-6 text-center max-w-md mx-auto mt-8">
+          <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 ring-1 ring-inset ring-red-200/70 dark:bg-red-500/15 dark:text-red-400 dark:ring-red-500/20 flex items-center justify-center mx-auto mb-3">
+            <IconAlertTriangle size={20} />
+          </div>
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Could not load settings
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4 break-words">
+            {loadError}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true)
+              void load()
+            }}
+            className="btn-primary text-xs"
+          >
+            <IconRefresh size={13} />
+            Retry
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  const selectableSemesters = allSemesters.filter((s) => s.is_archived !== 1)
+
   return (
     <div className="p-6 max-w-2xl mx-auto">
+      {loadError && (
+        <div className="mb-4 rounded-xl border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-red-700 dark:text-red-300 min-w-0">
+            <IconAlertTriangle size={15} className="flex-shrink-0" />
+            <span className="truncate">{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="btn-secondary text-xs py-1 px-2.5 flex-shrink-0"
+          >
+            <IconRefresh size={12} />
+            Retry
+          </button>
+        </div>
+      )}
       <div className="mb-6">
         <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
           Settings
@@ -552,7 +940,7 @@ export default function SettingsPage() {
         }
       >
         <Row label="Active semester">
-          {allSemesters.length > 1 ? (
+          {selectableSemesters.length > 1 ? (
             <select
               aria-label="Active semester"
               disabled={switchingSemester}
@@ -561,7 +949,7 @@ export default function SettingsPage() {
               className="border border-slate-200 dark:border-white/[0.1] rounded-lg px-2.5 py-1.5 text-xs
                          bg-white dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100 disabled:opacity-50"
             >
-              {allSemesters.map((s) => (
+              {selectableSemesters.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name} ({s.start_date} → {s.end_date})
                 </option>
@@ -578,6 +966,72 @@ export default function SettingsPage() {
             {allSemesters.length} semester{allSemesters.length !== 1 ? 's' : ''} saved
           </span>
         </Row>
+        {allSemesters.map((s) => {
+          const isCurrent = s.is_active === 1 && s.is_archived !== 1
+          const isArchived = s.is_archived === 1
+          const isBusy = busySemId === s.id
+          return (
+            <div
+              key={s.id}
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-slate-100 dark:border-white/[0.06] last:border-0"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                    {s.name}
+                  </span>
+                  {isCurrent && (
+                    <span className="badge bg-indigo-50 text-indigo-700 border border-indigo-200/70 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/25 text-[10px]">
+                      Active
+                    </span>
+                  )}
+                  {isArchived && (
+                    <span className="badge bg-slate-100 text-slate-600 dark:bg-[#1a1f2e] dark:text-slate-400 text-[10px]">
+                      Archived
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                  {s.start_date} → {s.end_date} · {s.requirement}% req.
+                </div>
+              </div>
+              {s.is_active !== 1 && (
+                <div className="flex items-center gap-2 flex-shrink-0">
+                  {isArchived ? (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleRestoreSemester(s)}
+                      className="btn-secondary text-xs py-1 px-2.5"
+                    >
+                      <IconRotateCcw size={12} />
+                      Restore
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleArchiveSemester(s)}
+                      className="btn-secondary text-xs py-1 px-2.5"
+                    >
+                      Archive
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void openSemesterPurgeDialog(s)}
+                    title={`Permanently delete ${s.name}`}
+                    className="btn-danger text-xs py-1 px-2.5"
+                  >
+                    <IconTrash size={12} />
+                    Permanently Delete
+                  </button>
+                </div>
+              )}
+            </div>
+          )
+        })}
       </Section>
 
       {/* Semester details */}
@@ -687,8 +1141,9 @@ export default function SettingsPage() {
               <input
                 id="edit-sem-req"
                 type="number"
-                min={1}
+                min={0}
                 max={100}
+                step="any"
                 value={semForm.requirement}
                 onChange={(e) => {
                   setSemForm({ ...semForm, requirement: e.target.value })
@@ -758,6 +1213,162 @@ export default function SettingsPage() {
           </div>
         )}
       </Section>
+
+      {/* Academic Grading System */}
+      <div className="mb-7">
+        <div className="flex items-center justify-between mb-3">
+          <div>
+            <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+              Academic Grading System
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Default profiles apply to new semesters only. Existing semesters retain their saved grading snapshot.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setProfileDraft(getPresetConfig('custom'))
+              setEditingProfileId('new')
+            }}
+            className="btn-primary text-xs flex-shrink-0"
+          >
+            <IconPlus size={14} />
+            New profile
+          </button>
+        </div>
+
+        {editingProfileId !== null && (
+          <div className="card mb-3 space-y-4 bg-slate-50/70 dark:bg-[#13161f]">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {editingProfileId === 'new' ? 'Create Grading Profile' : 'Edit Grading Profile'}
+            </h3>
+            <GradingProfileEditor value={profileDraft} onChange={setProfileDraft} />
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-white/[0.06]">
+              <button
+                type="button"
+                onClick={() => setEditingProfileId(null)}
+                className="btn-secondary text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingProfile}
+                onClick={async () => {
+                  setSavingProfile(true)
+                  try {
+                    const valid = normalizeAndValidateGradingConfig(profileDraft)
+                    if (editingProfileId === 'new') {
+                      await window.api.grading.createProfile(valid, false)
+                      toast('Grading profile created', 'success')
+                    } else {
+                      await window.api.grading.updateProfile(editingProfileId, valid)
+                      toast('Grading profile updated (existing semesters unchanged)', 'success')
+                    }
+                    setEditingProfileId(null)
+                    await load()
+                  } catch (e) {
+                    toast(
+                      e instanceof Error ? e.message : 'Invalid grading configuration',
+                      'error'
+                    )
+                  } finally {
+                    setSavingProfile(false)
+                  }
+                }}
+                className="btn-primary text-xs"
+              >
+                {savingProfile ? 'Saving…' : 'Save Profile'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="card p-0 overflow-hidden">
+          {gradingProfiles.map((p) => (
+            <div
+              key={p.id}
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-slate-100 dark:border-white/[0.06] last:border-0"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                    {p.name}
+                  </span>
+                  {p.is_default === 1 && (
+                    <span className="badge status-green text-[10px]">Default for new semesters</span>
+                  )}
+                  {p.institution_name && (
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      · {p.institution_name}
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                  {p.scale_type === 'percentage'
+                    ? 'Percentage (0–100%)'
+                    : `${p.max_points}-point scale`}{' '}
+                  · Pass ≥ {p.passing_percentage}%
+                  {p.passing_grade_label ? ` (${p.passing_grade_label})` : ''} · {p.bands.length} bands
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {p.is_default !== 1 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await window.api.grading.setDefaultProfile(p.id)
+                      toast(`"${p.name}" set as default for new semesters`, 'success')
+                      await load()
+                    }}
+                    className="btn-secondary text-xs py-1 px-2.5"
+                  >
+                    Set Default
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileDraft({
+                      name: p.name,
+                      institution_name: p.institution_name,
+                      scale_type: p.scale_type,
+                      max_points: p.max_points,
+                      passing_percentage: p.passing_percentage,
+                      passing_grade_label: p.passing_grade_label,
+                      bands: structuredClone(p.bands),
+                    })
+                    setEditingProfileId(p.id)
+                  }}
+                  title="Edit profile"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#1a1f2e]"
+                >
+                  <IconPencil size={14} />
+                </button>
+                {gradingProfiles.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await window.api.grading.deleteProfile(p.id)
+                        toast('Grading profile deleted', 'success')
+                        await load()
+                      } catch (e) {
+                        toast(e instanceof Error ? e.message : 'Cannot delete profile', 'error')
+                      }
+                    }}
+                    title="Delete profile"
+                    className="p-1.5 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10"
+                  >
+                    <IconTrash size={14} />
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
 
       {/* Holiday Manager */}
       <div className="mb-7">
@@ -920,7 +1531,7 @@ export default function SettingsPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDeleteHolTarget(h)}
+                  onClick={() => void openDeleteHolidayDialog(h)}
                   title="Delete holiday"
                   aria-label={`Delete holiday ${h.name}`}
                   className="p-1.5 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors"
@@ -1031,16 +1642,173 @@ export default function SettingsPage() {
         }}
       />
 
-      <ConfirmModal
-        open={!!deleteHolTarget}
-        title="Delete holiday?"
-        message={`Delete holiday "${deleteHolTarget?.name ?? ''}"?`}
-        confirmLabel="Delete"
-        variant="danger"
-        loading={deletingHol}
-        onConfirm={() => void confirmDeleteHoliday()}
-        onCancel={() => setDeleteHolTarget(null)}
-      />
+      {holidayImpactPrompt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 dark:bg-[#0b0d12]/75 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="holiday-impact-title"
+          onClick={() => {
+            if (!savingHol) setHolidayImpactPrompt(null)
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-xl bg-white dark:bg-[#13161f] border border-slate-200/80 dark:border-white/[0.08] shadow-2xl shadow-slate-900/10 dark:shadow-black/50 p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3.5">
+              <div className="mt-0.5 flex-shrink-0 w-9 h-9 rounded-xl flex items-center justify-center ring-1 ring-inset bg-amber-50 text-amber-600 ring-amber-200/70 dark:bg-amber-500/15 dark:text-amber-400 dark:ring-amber-500/20">
+                <IconAlertTriangle size={18} />
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3
+                  id="holiday-impact-title"
+                  className="text-sm font-semibold text-slate-900 dark:text-slate-100 tracking-tight"
+                >
+                  Confirm holiday attendance impact
+                </h3>
+                <div className="text-xs text-slate-600 dark:text-slate-400 mt-1.5 space-y-2 leading-relaxed">
+                  {holidayImpactPrompt.impact.autoMarkedCount > 0 && (
+                    <p>
+                      Saving &ldquo;{holidayImpactPrompt.payload.name}&rdquo; will remove{' '}
+                      <strong className="text-slate-900 dark:text-slate-100">
+                        {holidayImpactPrompt.impact.autoMarkedCount} auto-marked
+                      </strong>{' '}
+                      attendance record{holidayImpactPrompt.impact.autoMarkedCount !== 1 ? 's' : ''} inside this date range.{' '}
+                      {holidayImpactPrompt.impact.manualCount > 0
+                        ? `${holidayImpactPrompt.impact.manualCount} manual record${holidayImpactPrompt.impact.manualCount !== 1 ? 's are' : ' is'} preserved.`
+                        : 'Any manual attendance records are preserved.'}
+                    </p>
+                  )}
+                  {holidayImpactPrompt.mode === 'update' &&
+                    holidayImpactPrompt.impact.removedDates.length > 0 && (
+                      <label className="flex items-start gap-2 p-2.5 rounded-lg border border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#0b0d12] cursor-pointer text-slate-700 dark:text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={rebackfillRemovedDates}
+                          disabled={savingHol}
+                          onChange={(e) => setRebackfillRemovedDates(e.target.checked)}
+                          className="mt-0.5 rounded border-slate-300 dark:border-white/20 text-[#4f46e5]"
+                        />
+                        <span>
+                          Re-backfill auto-attendance for{' '}
+                          <strong>{holidayImpactPrompt.impact.removedDates.length}</strong> newly
+                          un-holidayed date
+                          {holidayImpactPrompt.impact.removedDates.length !== 1 ? 's' : ''}
+                        </span>
+                      </label>
+                    )}
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 mt-5 pt-3 border-t border-slate-100 dark:border-white/[0.06]">
+              <button
+                ref={holImpactCancelRef}
+                type="button"
+                disabled={savingHol}
+                onClick={() => setHolidayImpactPrompt(null)}
+                className="btn-secondary text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingHol}
+                onClick={() =>
+                  void commitHolidaySave({
+                    mode: holidayImpactPrompt.mode,
+                    holidayId: holidayImpactPrompt.holidayId,
+                    payload: holidayImpactPrompt.payload,
+                    confirmRemoveAutoMarked: true,
+                    rebackfillRemoved: rebackfillRemovedDates,
+                  })
+                }
+                className="btn-primary text-xs"
+              >
+                {savingHol ? 'Saving…' : 'Confirm & Save'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteHolTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 dark:bg-[#0b0d12]/75 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-holiday-title"
+          onClick={() => {
+            if (!deletingHol) setDeleteHolTarget(null)
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-xl bg-white dark:bg-[#13161f] border border-slate-200/80 dark:border-white/[0.08] shadow-2xl shadow-slate-900/10 dark:shadow-black/50 p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3.5">
+              <div className="mt-0.5 flex-shrink-0 w-9 h-9 rounded-xl flex items-center justify-center ring-1 ring-inset bg-red-50 text-red-600 ring-red-200/70 dark:bg-red-500/15 dark:text-red-400 dark:ring-red-500/20">
+                <IconAlertTriangle size={18} />
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3
+                  id="delete-holiday-title"
+                  className="text-sm font-semibold text-slate-900 dark:text-slate-100 tracking-tight"
+                >
+                  Delete holiday?
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1.5 leading-relaxed">
+                  Delete holiday &ldquo;{deleteHolTarget.name}&rdquo; (
+                  {deleteHolTarget.start_date === deleteHolTarget.end_date
+                    ? deleteHolTarget.start_date
+                    : `${deleteHolTarget.start_date} → ${deleteHolTarget.end_date}`}
+                  )?
+                </p>
+
+                <label className="mt-3 flex items-start gap-2 p-2.5 rounded-lg border border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#0b0d12] cursor-pointer text-xs text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={deleteRebackfillDates}
+                    disabled={deletingHol}
+                    onChange={(e) => setDeleteRebackfillDates(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 dark:border-white/20 text-[#4f46e5]"
+                  />
+                  <span>
+                    Re-backfill auto-attendance for{' '}
+                    {deleteHolImpact && deleteHolImpact.removedDates.length > 0 ? (
+                      <>
+                        <strong>{deleteHolImpact.removedDates.length}</strong> newly un-holidayed
+                        date{deleteHolImpact.removedDates.length !== 1 ? 's' : ''}
+                      </>
+                    ) : (
+                      'newly un-holidayed dates'
+                    )}
+                  </span>
+                </label>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 mt-5 pt-3 border-t border-slate-100 dark:border-white/[0.06]">
+              <button
+                ref={deleteHolCancelRef}
+                type="button"
+                disabled={deletingHol}
+                onClick={() => setDeleteHolTarget(null)}
+                className="btn-secondary text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingHol}
+                onClick={() => void confirmDeleteHoliday()}
+                className="btn-danger text-xs"
+              >
+                {deletingHol ? 'Deleting…' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <ConfirmModal
         open={!!pendingImportData}
@@ -1063,6 +1831,112 @@ export default function SettingsPage() {
         onConfirm={() => void confirmRestoreBackup()}
         onCancel={() => setRestoreTarget(null)}
       />
+
+      {purgeSemTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 dark:bg-[#0b0d12]/75 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="purge-semester-title"
+          onClick={() => {
+            if (!purgingSem) setPurgeSemTarget(null)
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-xl bg-white dark:bg-[#13161f] border border-slate-200/80 dark:border-white/[0.08] shadow-2xl shadow-slate-900/10 dark:shadow-black/50 p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3.5">
+              <div className="mt-0.5 flex-shrink-0 w-9 h-9 rounded-xl flex items-center justify-center ring-1 ring-inset bg-red-50 text-red-600 ring-red-200/70 dark:bg-red-500/15 dark:text-red-400 dark:ring-red-500/20">
+                <IconAlertTriangle size={18} />
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3
+                  id="purge-semester-title"
+                  className="text-sm font-semibold text-slate-900 dark:text-slate-100 tracking-tight"
+                >
+                  Permanently delete &ldquo;{purgeSemTarget.name}&rdquo;?
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1.5 leading-relaxed">
+                  This action cannot be undone. Everything in this semester will be permanently erased:
+                </p>
+
+                {loadingPurgeSemSummary || !purgeSemSummary ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-2">
+                    Loading impact summary…
+                  </p>
+                ) : (
+                  <ul className="mt-2.5 space-y-1 text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-[#0b0d12] border border-slate-200/80 dark:border-white/[0.08] rounded-lg px-3 py-2 tabular-nums">
+                    <li>{purgeSemSummary.subjectCount ?? 0} subjects</li>
+                    <li>{purgeSemSummary.slotCount} timetable slots</li>
+                    <li>{purgeSemSummary.attendanceCount} attendance records</li>
+                    {(purgeSemSummary.assessmentCount ?? 0) > 0 && (
+                      <li>{purgeSemSummary.assessmentCount} assessments</li>
+                    )}
+                    <li>{purgeSemSummary.chapterCount} chapters</li>
+                    <li>{purgeSemSummary.holidayCount ?? 0} holidays</li>
+                  </ul>
+                )}
+
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    onClick={() => void handleExport(purgeSemTarget.id)}
+                    className="btn-secondary text-xs w-full justify-center"
+                  >
+                    <IconDownload size={13} />
+                    Export JSON Backup Before Deleting
+                  </button>
+                </div>
+
+                <div className="mt-3">
+                  <label
+                    htmlFor="purge-semester-confirm-input"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+                  >
+                    Type <span className="font-semibold text-slate-900 dark:text-slate-100">{purgeSemTarget.name}</span> to confirm
+                  </label>
+                  <input
+                    ref={purgeSemInputRef}
+                    id="purge-semester-confirm-input"
+                    type="text"
+                    value={purgeSemConfirmName}
+                    onChange={(e) => setPurgeSemConfirmName(e.target.value)}
+                    placeholder={purgeSemTarget.name}
+                    disabled={purgingSem}
+                    className="w-full border border-slate-200 dark:border-white/[0.1] rounded-lg px-3 py-2 text-xs
+                               bg-white dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 mt-5 pt-3 border-t border-slate-100 dark:border-white/[0.06]">
+              <button
+                type="button"
+                disabled={purgingSem}
+                onClick={() => setPurgeSemTarget(null)}
+                className="btn-secondary text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  purgingSem ||
+                  loadingPurgeSemSummary ||
+                  !purgeSemSummary ||
+                  purgeSemConfirmName !== purgeSemTarget.name
+                }
+                onClick={() => void confirmPurgeSemester()}
+                className="btn-danger text-xs disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {purgingSem ? 'Deleting…' : 'Permanently Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
