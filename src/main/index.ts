@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, session } from 'electron'
 import net from 'net'
 import path from 'path'
-import { pathToFileURL } from 'url'
+import { fileURLToPath, pathToFileURL } from 'url'
 import { closeDb, getDb, getSchemaVersion, initDb, isDbMaintenanceLocked } from './db/database'
 import {
   CURRENT_SCHEMA_VERSION,
@@ -127,18 +127,23 @@ async function createWindow(): Promise<BrowserWindow> {
   })
 
   const useDevServer = await isViteDevServerRunning()
-  const allowedRendererBase = useDevServer
-    ? DEV_SERVER_URL
-    : pathToFileURL(RENDERER_HTML_PATH).href
+  const resolvedRendererHtml = path.resolve(RENDERER_HTML_PATH)
 
   // Deny popups and unexpected external navigations
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event, targetUrl) => {
-    if (
-      targetUrl.startsWith(allowedRendererBase) ||
-      (useDevServer && targetUrl.startsWith(DEV_SERVER_URL))
-    ) {
-      return
+    try {
+      const parsed = new URL(targetUrl)
+      if (useDevServer) {
+        if (parsed.origin === DEV_SERVER_URL) return
+      } else if (
+        parsed.protocol === 'file:' &&
+        path.resolve(fileURLToPath(parsed)) === resolvedRendererHtml
+      ) {
+        return
+      }
+    } catch {
+      // Malformed URL — deny navigation below
     }
     event.preventDefault()
   })

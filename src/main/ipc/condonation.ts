@@ -362,6 +362,14 @@ export function registerCondonationHandlers(): void {
       assertEditableAdjustmentContext(db(), current.semester_id, current.subject_id, 'decide')
 
       const nextStatus = payload.status
+      if (nextStatus === 'approved') {
+        const policy = getSemesterCondonationPolicy(db(), current.semester_id)
+        if (policy.scope_policy === 'component_only' && current.component_type === null) {
+          throw new Error(
+            'Active policy requires specifying a component (Lecture, Practical, or Tutorial)'
+          )
+        }
+      }
       const decisionNote =
         payload.decision_note !== undefined
           ? typeof payload.decision_note === 'string' && payload.decision_note.trim()

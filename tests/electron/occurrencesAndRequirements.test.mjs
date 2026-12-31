@@ -7,6 +7,7 @@ import {
 } from './helpers/electronHarness.mjs'
 
 const { runAutoAttendance } = loadDistMain('main/services/attendanceEngine.js')
+const { getLocalDayOfWeek } = loadDistMain('shared/dateUtils.js')
 
 function daysAgoStr(daysAgo) {
   const d = new Date()
@@ -270,6 +271,92 @@ test('runAutoAttendance marks dated occurrences even on non-working days and int
 
     await invoke('subjects:purge', sub.id)
     assert.equal((await invoke('subjects:getArchived')).length, 0)
+  })
+})
+
+test('holidays do not delete auto-marked occurrences, and deleteRecord/deleteOccurrenceRecord reject deleted targets', async () => {
+  await withTempAppDb(async ({ db, invoke }) => {
+    const targetDate = daysAgoStr(2)
+    await invoke('semester:setup', {
+      semesterName: 'Holiday Occ Sem',
+      startDate: daysAgoStr(10),
+      endDate: daysFromNowStr(30),
+      requirement: 75,
+      workingDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+    })
+    const sub = await invoke('subjects:create', {
+      name: 'Thermodynamics',
+      has_lecture: true,
+      has_practical: false,
+      has_tutorial: false,
+    })
+    await invoke('timetable:create', {
+      subject_id: sub.id,
+      type: 'Lecture',
+      day: getLocalDayOfWeek(targetDate),
+      start_time: '09:00',
+      end_time: '10:00',
+    })
+    const occ = await invoke('occurrences:create', {
+      subject_id: sub.id,
+      slot_type: 'Lecture',
+      date: targetDate,
+      start_time: '14:00',
+      end_time: '15:00',
+      kind: 'extra',
+    })
+
+    // Auto-mark both slot and extra occurrence on targetDate
+    db.prepare(`INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)`).run(
+      'last_opened_1',
+      `${daysAgoStr(4)}T00:00:00.000Z`
+    )
+    runAutoAttendance()
+
+    // Adding a holiday covering targetDate warns only about slot auto-marked (not occurrence) and leaves occurrence intact
+    const holPreview = await invoke('holidays:create', {
+      startDate: targetDate,
+      endDate: targetDate,
+      name: 'Festival',
+      type: 'full_day',
+    })
+    assert.equal(holPreview.requiresConfirmation, true)
+    assert.equal(holPreview.autoMarkedCount, 1)
+
+    await invoke('holidays:create', {
+      startDate: targetDate,
+      endDate: targetDate,
+      name: 'Festival',
+      type: 'full_day',
+      confirmRemoveAutoMarked: true,
+    })
+
+    const rowsAfterHoliday = await invoke('attendance:getByDate', targetDate)
+    const occAfterHoliday = rowsAfterHoliday.find((r) => r.occurrence_id === occ.id)
+    assert.ok(occAfterHoliday)
+    assert.equal(occAfterHoliday.status, 'present')
+    assert.equal(occAfterHoliday.auto_marked, 1)
+
+    // Delete occurrence & hard-delete slot, then verify deleteRecord / deleteOccurrenceRecord throw rather than silent no-op
+    await invoke('occurrences:delete', occ.id, 'delete_with_attendance')
+    await assert.rejects(
+      () => invoke('attendance:deleteOccurrenceRecord', occ.id, targetDate),
+      /Class occurrence not found/i
+    )
+
+    // Hard-delete a fresh empty slot
+    const emptySlot = await invoke('timetable:create', {
+      subject_id: sub.id,
+      type: 'Lecture',
+      day: 'Fri',
+      start_time: '16:00',
+      end_time: '17:00',
+    })
+    await invoke('timetable:delete', emptySlot.id, 'today')
+    await assert.rejects(
+      () => invoke('attendance:deleteRecord', emptySlot.id, targetDate),
+      /Slot not found/i
+    )
   })
 })
 

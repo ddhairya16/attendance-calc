@@ -224,10 +224,6 @@ export function runAutoAttendance(): { markedCount: number } {
     return { markedCount: 0 }
   }
 
-  if (semester.auto_backfill_pending === 1) {
-    return { markedCount: 0 }
-  }
-
   const hasAnySlot = db
     .prepare(
       `SELECT 1

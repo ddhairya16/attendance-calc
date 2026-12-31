@@ -13,7 +13,7 @@ import type {
 import AddOccurrenceModal from '../components/AddOccurrenceModal'
 import ConfirmModal from '../components/ConfirmModal'
 import { toast } from '../components/Toast'
-import { invalidateUndoForSlot } from '../utils/undoRedo'
+import { invalidateUndoForOccurrence, invalidateUndoForSlot } from '../utils/undoRedo'
 import {
   IconPlus,
   IconPencil,
@@ -1138,7 +1138,8 @@ export default function TimetablePage() {
           if (!deleteOccTarget) return
           setDeletingOcc(true)
           try {
-            const res = await window.api.occurrences.delete(deleteOccTarget.id)
+            const deletedId = deleteOccTarget.id
+            const res = await window.api.occurrences.delete(deletedId)
             if (!res.ok && res.requiresConfirmation) {
               setDeleteOccPrompt({
                 occ: deleteOccTarget,
@@ -1148,6 +1149,7 @@ export default function TimetablePage() {
               setDeleteOccTarget(null)
               return
             }
+            invalidateUndoForOccurrence(deletedId)
             setDeleteOccTarget(null)
             window.dispatchEvent(new CustomEvent('attendance-changed'))
             toast('Dated class deleted', 'success')
@@ -1194,7 +1196,9 @@ export default function TimetablePage() {
                 onClick={async () => {
                   setDeletingOcc(true)
                   try {
-                    await window.api.occurrences.delete(deleteOccPrompt.occ.id, 'preserve_snapshot')
+                    const deletedId = deleteOccPrompt.occ.id
+                    await window.api.occurrences.delete(deletedId, 'preserve_snapshot')
+                    invalidateUndoForOccurrence(deletedId)
                     setDeleteOccPrompt(null)
                     window.dispatchEvent(new CustomEvent('attendance-changed'))
                     toast('Class deleted; attendance snapshot preserved', 'info')
@@ -1213,10 +1217,12 @@ export default function TimetablePage() {
                 onClick={async () => {
                   setDeletingOcc(true)
                   try {
+                    const deletedId = deleteOccPrompt.occ.id
                     await window.api.occurrences.delete(
-                      deleteOccPrompt.occ.id,
+                      deletedId,
                       'delete_with_attendance'
                     )
+                    invalidateUndoForOccurrence(deletedId)
                     setDeleteOccPrompt(null)
                     window.dispatchEvent(new CustomEvent('attendance-changed'))
                     toast('Class and its attendance record deleted', 'success')

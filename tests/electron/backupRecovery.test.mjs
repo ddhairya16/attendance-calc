@@ -527,20 +527,25 @@ test('createBackup rotates at 5 rolling files, upgrades real full-schema v6 back
       has_tutorial: false,
     })
 
-    // 1. Test rolling backup rotation (> 5 copies keep exactly 5 rolling backup_1..backup_5 files)
+    // 1. Test rolling backup rotation (> 5 copies keep exactly 5 rolling backup_1..backup_5 and rotate oldest -> backup_1 then backup_2)
     const backupsDir = backupMod.getBackupsDir()
     fs.mkdirSync(backupsDir, { recursive: true })
-    for (let i = 1; i <= 7; i++) {
+    const baseMs = Date.now() - 20_000
+    for (let i = 1; i <= 5; i++) {
       await backupMod.createBackup()
-      // Backdate earlier slots deterministically so each subsequent backup targets oldest slot cleanly
-      for (let j = 1; j <= Math.min(i, 5); j++) {
-        const p = path.join(backupsDir, `backup_${j}.db`)
-        if (fs.existsSync(p)) {
-          const t = new Date(Date.now() - (10 - i + j) * 1000)
-          fs.utimesSync(p, t, t)
-        }
-      }
+      const p = path.join(backupsDir, `backup_${i}.db`)
+      const t = new Date(baseMs + i * 1000)
+      fs.utimesSync(p, t, t)
     }
+    // Backup #6 must overwrite oldest slot (backup_1.db); mark its mtime newer than backup_2..5
+    await backupMod.createBackup()
+    fs.utimesSync(path.join(backupsDir, 'backup_1.db'), new Date(baseMs + 6000), new Date(baseMs + 6000))
+    // Backup #7 must now overwrite backup_2.db!
+    await backupMod.createBackup()
+    assert.ok(
+      fs.statSync(path.join(backupsDir, 'backup_2.db')).mtimeMs >
+        fs.statSync(path.join(backupsDir, 'backup_3.db')).mtimeMs
+    )
     const rollingFiles = fs
       .readdirSync(backupsDir)
       .filter((f) => /^backup_[0-9]+\.db$/.test(f))

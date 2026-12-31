@@ -259,7 +259,12 @@ export default function DashboardTodayPanel({
                       label: 'Upcoming',
                       cls: 'bg-slate-100 text-slate-600 dark:bg-[#1a1f2e] dark:text-slate-400',
                     }
-                  : { label: 'Completed', cls: 'status-green' }
+                  : hasRecord
+                  ? { label: 'Completed', cls: 'status-green' }
+                  : {
+                      label: 'Unmarked',
+                      cls: 'bg-slate-100 text-slate-600 dark:bg-[#1a1f2e] dark:text-slate-400',
+                    }
 
               return (
                 <div

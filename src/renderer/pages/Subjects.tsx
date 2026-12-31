@@ -350,8 +350,8 @@ export default function SubjectsPage() {
       window.dispatchEvent(new CustomEvent('attendance-changed'))
       window.dispatchEvent(new CustomEvent('chapters-changed'))
       await load()
-    } catch {
-      toast('Failed to delete subject', 'error')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Failed to delete subject', 'error')
     } finally {
       if (mountedRef.current) {
         setDeleting(false)

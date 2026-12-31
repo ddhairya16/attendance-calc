@@ -115,6 +115,7 @@ export default function Today() {
         type: 'updateStatus',
         slotId: rec.slot_id,
         occurrenceId: rec.occurrence_id ?? null,
+        subjectId: rec.subject_id ?? null,
         date: today,
         oldStatus: rec.id !== null ? rec.status : null,
         newStatus: nextStatus,
@@ -134,6 +135,7 @@ export default function Today() {
       const items = actionable.map((r) => ({
         slotId: r.slot_id,
         occurrenceId: r.occurrence_id ?? null,
+        subjectId: r.subject_id ?? null,
         oldStatus: r.id !== null ? r.status : null,
         newStatus: targetStatus,
       }))

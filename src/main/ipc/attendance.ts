@@ -357,16 +357,18 @@ export function registerAttendanceHandlers(): void {
         }
       | undefined
 
-    if (slot) {
-      assertMutableAttendanceTarget({
-        semArchived: slot.sem_archived,
-        subArchived: slot.sub_archived,
-        lastActiveDate: slot.last_active_date,
-        slotArchived: slot.slot_archived,
-        effectiveTo: slot.effective_to,
-        date,
-      })
+    if (!slot) {
+      throw new Error('Slot not found')
     }
+
+    assertMutableAttendanceTarget({
+      semArchived: slot.sem_archived,
+      subArchived: slot.sub_archived,
+      lastActiveDate: slot.last_active_date,
+      slotArchived: slot.slot_archived,
+      effectiveTo: slot.effective_to,
+      date,
+    })
 
     db().prepare(`DELETE FROM attendance WHERE slot_id = ? AND date = ?`).run(slotId, date)
     return { ok: true }
@@ -485,14 +487,16 @@ export function registerAttendanceHandlers(): void {
           }
         | undefined
 
-      if (occ) {
-        assertMutableAttendanceTarget({
-          semArchived: occ.sem_archived,
-          subArchived: occ.sub_archived,
-          lastActiveDate: occ.last_active_date,
-          date: occ.date,
-        })
+      if (!occ) {
+        throw new Error('Class occurrence not found')
       }
+
+      assertMutableAttendanceTarget({
+        semArchived: occ.sem_archived,
+        subArchived: occ.sub_archived,
+        lastActiveDate: occ.last_active_date,
+        date: occ.date,
+      })
 
       db()
         .prepare(`DELETE FROM attendance WHERE occurrence_id = ? AND date = ?`)

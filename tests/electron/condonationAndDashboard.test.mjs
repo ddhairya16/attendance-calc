@@ -185,6 +185,25 @@ test('condonation lifecycle: pending/approved/rejected/revoked/deleted, overlap 
       () => invoke('condonation:update', adj2Id, { component_type: null }),
       /component/i
     )
+    // Also verify condonation:decide cannot approve a pre-existing pending subject-wide adjustment under component_only
+    const { id: pendingWideId } = await invoke('condonation:create', {
+      subject_id: sub.id,
+      component_type: 'Lecture',
+      category: 'other',
+      start_date: '2026-01-19',
+      end_date: '2026-01-19',
+      requested_units: 1,
+    })
+    await invoke('condonation:updatePolicy', sem.id, { scope_policy: 'allow_subject_wide' })
+    await invoke('condonation:update', pendingWideId, { component_type: null })
+    await invoke('condonation:updatePolicy', sem.id, { scope_policy: 'component_only' })
+    await assert.rejects(
+      () => invoke('condonation:decide', pendingWideId, { status: 'approved', approved_units: 1 }),
+      /component/i
+    )
+    await invoke('condonation:updatePolicy', sem.id, { scope_policy: 'allow_subject_wide' })
+    await invoke('condonation:delete', pendingWideId)
+    await invoke('condonation:updatePolicy', sem.id, { scope_policy: 'component_only' })
 
     // 5. Reject adj1 and test component_only scope policy blocking subject-wide or restoring on revoke/delete
     await invoke('condonation:updatePolicy', sem.id, { scope_policy: 'allow_subject_wide' })

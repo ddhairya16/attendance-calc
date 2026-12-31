@@ -76,7 +76,8 @@ function countAttendanceInRange(
          COALESCE(SUM(CASE WHEN auto_marked = 0 THEN 1 ELSE 0 END), 0) as manual_count
        FROM attendance
        WHERE semester_id = ?
-         AND date BETWEEN ? AND ?`
+         AND date BETWEEN ? AND ?
+         AND occurrence_id IS NULL`
     )
     .get(semesterId, startDate, endDate) as {
     auto_marked_count: number
@@ -277,6 +278,7 @@ export function registerHolidayHandlers(): void {
         .prepare(
           `DELETE FROM attendance
            WHERE auto_marked = 1
+             AND occurrence_id IS NULL
              AND date BETWEEN ? AND ?
              AND semester_id = ?`
         )
@@ -344,6 +346,7 @@ export function registerHolidayHandlers(): void {
         .prepare(
           `DELETE FROM attendance
            WHERE auto_marked = 1
+             AND occurrence_id IS NULL
              AND date BETWEEN ? AND ?
              AND semester_id = ?`
         )
