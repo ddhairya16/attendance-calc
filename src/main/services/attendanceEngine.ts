@@ -60,6 +60,7 @@ interface SemesterEngineRow {
   requirement: number
   tracking_start_date: string | null
   auto_backfill_pending: number
+  is_archived?: number
 }
 
 function getEffectiveStartDate(semester: Pick<SemesterEngineRow, 'start_date' | 'tracking_start_date'>): string {
@@ -219,6 +220,9 @@ export function runAutoAttendance(): { markedCount: number } {
   if (!semester) {
     return { markedCount: 0 }
   }
+  if (semester.is_archived === 1 || semester.auto_backfill_pending === 1) {
+    return { markedCount: 0 }
+  }
 
   if (semester.auto_backfill_pending === 1) {
     return { markedCount: 0 }
@@ -300,6 +304,9 @@ export function runAutoAttendanceForRange(
     .get(semesterId) as SemesterEngineRow | undefined
 
   if (!semester) {
+    return { markedCount: 0 }
+  }
+  if (semester.is_archived === 1 || semester.auto_backfill_pending === 1) {
     return { markedCount: 0 }
   }
 

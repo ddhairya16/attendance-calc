@@ -349,6 +349,21 @@ test('semester archive/restore & purge safeguards work cleanly', async () => {
     const activeAfterArchive = await invoke('semester:getActive')
     assert.equal(activeAfterArchive.id, sem1.id)
 
+    // Archived subject and archived semester guard direct/undo attendance mutations cleanly
+    const sem2Slot = db
+      .prepare(
+        `SELECT ts.id FROM timetable_slots ts JOIN subjects s ON s.id = ts.subject_id WHERE s.semester_id = ? LIMIT 1`
+      )
+      .get(sem2.id)
+    await assert.rejects(
+      () => invoke('attendance:updateStatus', sem2Slot.id, '2025-07-07', 'absent'),
+      /archived semester/i
+    )
+    await assert.rejects(
+      () => invoke('attendance:deleteRecord', sem2Slot.id, '2025-07-07'),
+      /archived semester/i
+    )
+
     // Cannot activate an archived semester
     await assert.rejects(
       () => invoke('semester:setActive', sem2.id),

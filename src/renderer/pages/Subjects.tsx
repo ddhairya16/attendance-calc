@@ -4,6 +4,7 @@ import { toLocalDateStr } from '../../shared/dateUtils'
 import type { FocusChapter, PurgeSummary, Subject, SubjectGradingMode } from '../../shared/types'
 import ConfirmModal from '../components/ConfirmModal'
 import { toast } from '../components/Toast'
+import { invalidateUndoForSubject } from '../utils/undoRedo'
 import {
   IconAlertTriangle,
   IconBookMarked,
@@ -325,8 +326,14 @@ export default function SubjectsPage() {
     if (!deleteTarget) return
     setDeleting(true)
     try {
-      const res = await window.api.subjects.delete(deleteTarget.id)
+      const targetSubjectId = deleteTarget.id
+      const allSlots = await window.api.timetable.getAll().catch(() => [])
+      const subjectSlotIds = allSlots
+        .filter((sl) => sl.subject_id === targetSubjectId)
+        .map((sl) => sl.id)
+      const res = await window.api.subjects.delete(targetSubjectId)
       if (!mountedRef.current) return
+      invalidateUndoForSubject(targetSubjectId, subjectSlotIds)
       if (editId === deleteTarget.id) {
         setShowForm(false)
         setEditId(null)
@@ -421,8 +428,14 @@ export default function SubjectsPage() {
     if (!purgeTarget || purgeConfirmName !== purgeTarget.name || purging) return
     setPurging(true)
     try {
-      await window.api.subjects.purge(purgeTarget.id)
+      const targetSubjectId = purgeTarget.id
+      const allSlots = await window.api.timetable.getAll().catch(() => [])
+      const subjectSlotIds = allSlots
+        .filter((sl) => sl.subject_id === targetSubjectId)
+        .map((sl) => sl.id)
+      await window.api.subjects.purge(targetSubjectId)
       if (!mountedRef.current) return
+      invalidateUndoForSubject(targetSubjectId, subjectSlotIds)
       toast(`Permanently deleted "${purgeTarget.name}"`, 'success')
       setPurgeTarget(null)
       setPurgeSummary(null)
@@ -593,6 +606,9 @@ export default function SubjectsPage() {
                   onChange={(e) => setForm({ ...form, credits: e.target.value })}
                   className="w-full border border-slate-200 dark:border-white/[0.1] rounded-lg px-2.5 py-1.5 text-xs bg-white dark:bg-[#0b0d12] text-slate-900 dark:text-slate-100 tabular-nums"
                 />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  Subjects with 0 credits stay excluded from SGPA/CGPA.
+                </p>
               </div>
               <div>
                 <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
@@ -632,6 +648,10 @@ export default function SubjectsPage() {
               <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 Attendance Target Overrides (optional, 0–100%)
               </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Precedence: Component % &gt; Subject % &gt; Semester default. 0% grants unlimited safe
+                bunks; 100% leaves zero margin after any absence.
+              </p>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div>
                   <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">

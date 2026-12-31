@@ -161,6 +161,7 @@ export interface AttendanceAdjustment {
   semester_id: number
   subject_id: number
   subject_name?: string
+  subject_is_archived?: number
   component_type: ComponentType | null
   category: CondonationCategory
   start_date: string
@@ -327,6 +328,7 @@ export interface DayAttendanceSlot {
   id: number | null
   slot_id: number | null
   occurrence_id?: number | null
+  subject_id?: number
   date: string | null // YYYY-MM-DD
   status: AttendanceStatus | null
   auto_marked: number | null

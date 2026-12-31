@@ -676,4 +676,102 @@ test('throws IncompatibleDatabaseVersionError when user_version is 999', () => {
   }
 })
 
+test('upgrades realistic full-schema v4, v5, and v6 databases cleanly to v7 and matches fresh v7 schema parity', () => {
+  for (const startVer of [4, 5, 6]) {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), `att-mig-v${startVer}-v7-`))
+    const dbPath = path.join(tempDir, `v${startVer}.db`)
+    const db = createLegacyV0Db(dbPath)
+    try {
+      runMigrationsOnDb(db, startVer)
+      assert.equal(db.pragma('user_version', { simple: true }), startVer)
+
+      // Seed realistic data specific to that schema milestone
+      const semId = db.prepare(`SELECT id FROM semesters ORDER BY id ASC LIMIT 1`).get().id
+      const subId = db.prepare(`SELECT id FROM subjects ORDER BY id ASC LIMIT 1`).get().id
+      if (startVer >= 4) {
+        db.prepare(
+          `INSERT INTO assessments (semester_id, subject_id, name, weight, max_marks, obtained_marks, sort_order)
+           VALUES (?, ?, 'Midterm', 50, 100, 82, 0)`
+        ).run(semId, subId)
+      }
+      if (startVer >= 6) {
+        db.prepare(
+          `INSERT INTO academic_events (semester_id, subject_id, title, event_type, date, is_completed, created_at)
+           VALUES (?, ?, 'Final Exam', 'exam', '2026-04-20', 0, '2026-02-01T00:00:00.000Z')`
+        ).run(semId, subId)
+        db.prepare(
+          `INSERT INTO tasks (semester_id, subject_id, title, due_date, priority, status, created_at)
+           VALUES (?, ?, 'Complete Lab Manual', '2026-04-15', 'high', 'todo', '2026-02-01T00:00:00.000Z')`
+        ).run(semId, subId)
+      }
+
+      const preStats = snapshotMigratedStats(db)
+      runMigrationsOnDb(db)
+      assertCleanV2SchemaAndData(db, preStats)
+
+      assert.equal(
+        db.prepare(`SELECT COUNT(*) as cnt FROM assessments WHERE subject_id = ?`).get(subId).cnt,
+        1
+      )
+      if (startVer >= 6) {
+        assert.equal(
+          db.prepare(`SELECT COUNT(*) as cnt FROM academic_events WHERE semester_id = ?`).get(semId)
+            .cnt,
+          1
+        )
+        assert.equal(
+          db.prepare(`SELECT COUNT(*) as cnt FROM tasks WHERE semester_id = ?`).get(semId).cnt,
+          1
+        )
+      }
+    } finally {
+      db.close()
+      removeDirSafe(tempDir)
+    }
+  }
+
+  // Fresh v7 schema parity check vs incremental 0 -> 7 migration
+  const freshDir = fs.mkdtempSync(path.join(os.tmpdir(), 'att-fresh-v7-'))
+  const incDir = fs.mkdtempSync(path.join(os.tmpdir(), 'att-inc-v7-'))
+  const freshDb = new Database(path.join(freshDir, 'fresh.db'))
+  const incDb = createLegacyV0Db(path.join(incDir, 'inc.db'))
+  try {
+    freshDb.pragma('foreign_keys = ON')
+    runMigrationsOnDb(freshDb)
+    runMigrationsOnDb(incDb)
+
+    const schemaShape = (targetDb) => {
+      const tables = targetDb
+        .prepare(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`
+        )
+        .all()
+        .map((r) => r.name)
+      const colsByTable = Object.fromEntries(
+        tables.map((t) => [
+          t,
+          targetDb
+            .pragma(`table_info('${t}')`)
+            .map((c) => c.name)
+            .sort(),
+        ])
+      )
+      const indexes = targetDb
+        .prepare(
+          `SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name`
+        )
+        .all()
+        .map((r) => r.name)
+      return { tables, colsByTable, indexes }
+    }
+
+    assert.deepEqual(schemaShape(incDb), schemaShape(freshDb))
+  } finally {
+    freshDb.close()
+    incDb.close()
+    removeDirSafe(freshDir)
+    removeDirSafe(incDir)
+  }
+})
+
 await runSuite('Electron Migrations Suite')

@@ -1,6 +1,7 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, powerMonitor, session } from 'electron'
 import net from 'net'
 import path from 'path'
+import { pathToFileURL } from 'url'
 import { closeDb, getDb, getSchemaVersion, initDb, isDbMaintenanceLocked } from './db/database'
 import {
   CURRENT_SCHEMA_VERSION,
@@ -126,6 +127,22 @@ async function createWindow(): Promise<BrowserWindow> {
   })
 
   const useDevServer = await isViteDevServerRunning()
+  const allowedRendererBase = useDevServer
+    ? DEV_SERVER_URL
+    : pathToFileURL(RENDERER_HTML_PATH).href
+
+  // Deny popups and unexpected external navigations
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    if (
+      targetUrl.startsWith(allowedRendererBase) ||
+      (useDevServer && targetUrl.startsWith(DEV_SERVER_URL))
+    ) {
+      return
+    }
+    event.preventDefault()
+  })
+
   if (useDevServer) {
     await win.loadURL(DEV_SERVER_URL)
     win.webContents.openDevTools()
@@ -198,8 +215,19 @@ app.whenReady().then(async () => {
     console.error('[auto-attendance] Error:', err)
   }
 
-  // 5. Disable default application menu to prevent random input freezes on Windows
-  Menu.setApplicationMenu(null)
+  // 5. Restrict default session browser permissions and keep macOS Edit/App shortcuts intact
+  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => {
+    callback(false)
+  })
+  session.defaultSession.setPermissionCheckHandler(() => false)
+
+  if (process.platform === 'darwin') {
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])
+    )
+  } else {
+    Menu.setApplicationMenu(null)
+  }
 
   // 6. Create the window
   await createWindow()

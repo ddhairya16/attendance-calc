@@ -33,6 +33,38 @@ interface SlotWithSemester {
   day: DayOfWeek
   start_time: string
   end_time: string
+  slot_archived: number
+  effective_from: string | null
+  effective_to: string | null
+  sub_archived: number
+  last_active_date: string | null
+  sem_archived: number
+}
+
+function assertMutableAttendanceTarget(params: {
+  semArchived: number
+  subArchived: number
+  lastActiveDate: string | null
+  slotArchived?: number
+  effectiveTo?: string | null
+  date: string
+}): void {
+  if (params.semArchived !== 0) {
+    throw new Error('Cannot modify attendance in an archived semester')
+  }
+  if (
+    params.subArchived !== 0 &&
+    (!params.lastActiveDate || params.date > params.lastActiveDate)
+  ) {
+    throw new Error('Cannot modify attendance for an archived subject after its last active date')
+  }
+  if (
+    params.slotArchived === 1 &&
+    params.effectiveTo &&
+    params.date > params.effectiveTo
+  ) {
+    throw new Error('Cannot modify attendance for an archived timetable slot after its end date')
+  }
 }
 
 export function registerAttendanceHandlers(): void {
@@ -60,6 +92,7 @@ export function registerAttendanceHandlers(): void {
         `SELECT
             ts.id as slot_id,
             NULL as occurrence_id,
+            s.id as subject_id,
             ts.type as slot_type,
             ts.day as slot_day,
             ts.start_time,
@@ -87,6 +120,7 @@ export function registerAttendanceHandlers(): void {
          SELECT
             NULL as slot_id,
             co.id as occurrence_id,
+            s.id as subject_id,
             co.slot_type,
             ? as slot_day,
             co.start_time,
@@ -112,6 +146,7 @@ export function registerAttendanceHandlers(): void {
          SELECT
             a.slot_id,
             a.occurrence_id,
+            s.id as subject_id,
             a.slot_type,
             a.slot_day,
             a.start_time,
@@ -235,9 +270,13 @@ export function registerAttendanceHandlers(): void {
 
       const slot = db()
         .prepare(
-          `SELECT ts.id, ts.subject_id, ts.type, ts.day, ts.start_time, ts.end_time, s.semester_id
+          `SELECT ts.id, ts.subject_id, ts.type, ts.day, ts.start_time, ts.end_time,
+                  ts.is_archived as slot_archived, ts.effective_from, ts.effective_to,
+                  s.semester_id, s.is_archived as sub_archived, s.last_active_date,
+                  sem.is_archived as sem_archived
            FROM timetable_slots ts
            JOIN subjects s ON s.id = ts.subject_id
+           JOIN semesters sem ON sem.id = s.semester_id
            WHERE ts.id = ?`
         )
         .get(slotId) as SlotWithSemester | undefined
@@ -245,6 +284,15 @@ export function registerAttendanceHandlers(): void {
       if (!slot) {
         throw new Error('Slot not found')
       }
+
+      assertMutableAttendanceTarget({
+        semArchived: slot.sem_archived,
+        subArchived: slot.sub_archived,
+        lastActiveDate: slot.last_active_date,
+        slotArchived: slot.slot_archived,
+        effectiveTo: slot.effective_to,
+        date,
+      })
 
       db()
         .prepare(
@@ -289,6 +337,37 @@ export function registerAttendanceHandlers(): void {
       throw new Error(`Invalid date format: "${date}"`)
     }
 
+    const slot = db()
+      .prepare(
+        `SELECT ts.is_archived as slot_archived, ts.effective_to,
+                s.is_archived as sub_archived, s.last_active_date,
+                sem.is_archived as sem_archived
+         FROM timetable_slots ts
+         JOIN subjects s ON s.id = ts.subject_id
+         JOIN semesters sem ON sem.id = s.semester_id
+         WHERE ts.id = ?`
+      )
+      .get(slotId) as
+      | {
+          slot_archived: number
+          effective_to: string | null
+          sub_archived: number
+          last_active_date: string | null
+          sem_archived: number
+        }
+      | undefined
+
+    if (slot) {
+      assertMutableAttendanceTarget({
+        semArchived: slot.sem_archived,
+        subArchived: slot.sub_archived,
+        lastActiveDate: slot.last_active_date,
+        slotArchived: slot.slot_archived,
+        effectiveTo: slot.effective_to,
+        date,
+      })
+    }
+
     db().prepare(`DELETE FROM attendance WHERE slot_id = ? AND date = ?`).run(slotId, date)
     return { ok: true }
   })
@@ -309,9 +388,12 @@ export function registerAttendanceHandlers(): void {
 
       const occ = db()
         .prepare(
-          `SELECT id, semester_id, subject_id, slot_type, date, start_time, end_time
-           FROM class_occurrences
-           WHERE id = ?`
+          `SELECT co.id, co.semester_id, co.subject_id, co.slot_type, co.date, co.start_time, co.end_time,
+                  s.is_archived as sub_archived, s.last_active_date, sem.is_archived as sem_archived
+           FROM class_occurrences co
+           JOIN subjects s ON s.id = co.subject_id
+           JOIN semesters sem ON sem.id = co.semester_id
+           WHERE co.id = ?`
         )
         .get(occurrenceId) as
         | {
@@ -322,12 +404,22 @@ export function registerAttendanceHandlers(): void {
             date: string
             start_time: string
             end_time: string
+            sub_archived: number
+            last_active_date: string | null
+            sem_archived: number
           }
         | undefined
 
       if (!occ) {
         throw new Error('Class occurrence not found')
       }
+
+      assertMutableAttendanceTarget({
+        semArchived: occ.sem_archived,
+        subArchived: occ.sub_archived,
+        lastActiveDate: occ.last_active_date,
+        date: occ.date,
+      })
 
       const occDay = getLocalDayOfWeek(occ.date)
 
@@ -374,6 +466,32 @@ export function registerAttendanceHandlers(): void {
       }
       if (!isValidDateStr(date)) {
         throw new Error(`Invalid date format: "${date}"`)
+      }
+
+      const occ = db()
+        .prepare(
+          `SELECT co.date, s.is_archived as sub_archived, s.last_active_date, sem.is_archived as sem_archived
+           FROM class_occurrences co
+           JOIN subjects s ON s.id = co.subject_id
+           JOIN semesters sem ON sem.id = co.semester_id
+           WHERE co.id = ?`
+        )
+        .get(occurrenceId) as
+        | {
+            date: string
+            sub_archived: number
+            last_active_date: string | null
+            sem_archived: number
+          }
+        | undefined
+
+      if (occ) {
+        assertMutableAttendanceTarget({
+          semArchived: occ.sem_archived,
+          subArchived: occ.sub_archived,
+          lastActiveDate: occ.last_active_date,
+          date: occ.date,
+        })
       }
 
       db()

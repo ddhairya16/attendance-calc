@@ -509,4 +509,99 @@ test('holds db maintenance lock during restoreBackup() and releases it on comple
   })
 })
 
+test('createBackup rotates at 5 rolling files, upgrades real full-schema v6 backup on restore, and rolls back cleanly in Step 8b on Step 7 failure', async () => {
+  const { CURRENT_SCHEMA_VERSION, runMigrationsOnDb } = loadDistMain('main/db/migrations.js')
+
+  await withTempAppDb(async ({ db, invoke }) => {
+    await invoke('semester:setup', {
+      semesterName: 'Rotation & Rollback Sem',
+      startDate: '2025-01-01',
+      endDate: '2025-06-01',
+      workingDays: ['Mon', 'Tue'],
+      requirement: 75,
+    })
+    const liveSub = await invoke('subjects:create', {
+      name: 'Live Guarded Course',
+      has_lecture: true,
+      has_practical: false,
+      has_tutorial: false,
+    })
+
+    // 1. Test rolling backup rotation (> 5 copies keep exactly 5 rolling backup_1..backup_5 files)
+    const backupsDir = backupMod.getBackupsDir()
+    fs.mkdirSync(backupsDir, { recursive: true })
+    for (let i = 1; i <= 7; i++) {
+      await backupMod.createBackup()
+      // Backdate earlier slots deterministically so each subsequent backup targets oldest slot cleanly
+      for (let j = 1; j <= Math.min(i, 5); j++) {
+        const p = path.join(backupsDir, `backup_${j}.db`)
+        if (fs.existsSync(p)) {
+          const t = new Date(Date.now() - (10 - i + j) * 1000)
+          fs.utimesSync(p, t, t)
+        }
+      }
+    }
+    const rollingFiles = fs
+      .readdirSync(backupsDir)
+      .filter((f) => /^backup_[0-9]+\.db$/.test(f))
+      .sort()
+    assert.deepEqual(rollingFiles, [
+      'backup_1.db',
+      'backup_2.db',
+      'backup_3.db',
+      'backup_4.db',
+      'backup_5.db',
+    ])
+
+    // 2. Build a real full-schema v6 backup file, put a failing migration trigger in a copy for Step 8b, and test both
+    const v6Path = path.join(backupsDir, 'full_v6_snapshot.db')
+    const v6FailPath = path.join(backupsDir, 'full_v6_step7_fail.db')
+    const v6Db = new Database(v6Path)
+    v6Db.pragma('foreign_keys = ON')
+    v6Db.exec(`
+      CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE semesters (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, start_date TEXT NOT NULL, end_date TEXT NOT NULL, working_days TEXT NOT NULL, requirement INTEGER NOT NULL DEFAULT 75, is_active INTEGER NOT NULL DEFAULT 1);
+      CREATE TABLE subjects (id INTEGER PRIMARY KEY AUTOINCREMENT, semester_id INTEGER NOT NULL REFERENCES semesters(id) ON DELETE CASCADE, name TEXT NOT NULL, has_lecture INTEGER NOT NULL DEFAULT 1, has_practical INTEGER NOT NULL DEFAULT 0, has_tutorial INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE timetable_slots (id INTEGER PRIMARY KEY AUTOINCREMENT, subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE, type TEXT NOT NULL, day TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL);
+      CREATE TABLE attendance (id INTEGER PRIMARY KEY AUTOINCREMENT, slot_id INTEGER NOT NULL REFERENCES timetable_slots(id) ON DELETE CASCADE, date TEXT NOT NULL, status TEXT NOT NULL, auto_marked INTEGER NOT NULL DEFAULT 0, UNIQUE(slot_id, date));
+      CREATE TABLE holidays (id INTEGER PRIMARY KEY AUTOINCREMENT, semester_id INTEGER NOT NULL REFERENCES semesters(id) ON DELETE CASCADE, start_date TEXT NOT NULL, end_date TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL);
+      CREATE TABLE chapters (id INTEGER PRIMARY KEY AUTOINCREMENT, subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE, name TEXT NOT NULL, rating INTEGER, sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT);
+      INSERT INTO semesters (id, name, start_date, end_date, working_days, requirement, is_active)
+      VALUES (1, 'V6 Sem', '2025-01-01', '2025-06-01', '["Mon","Tue"]', 75, 1);
+      INSERT INTO subjects (id, semester_id, name) VALUES (1, 1, 'V6 Course');
+    `)
+    runMigrationsOnDb(v6Db, 6)
+    v6Db.close()
+
+    fs.copyFileSync(v6Path, v6FailPath)
+    const failDb = new Database(v6FailPath)
+    failDb.exec(`
+      CREATE TRIGGER abort_v7_in_step7
+      BEFORE INSERT ON schema_migrations
+      WHEN NEW.version = 7
+      BEGIN
+        SELECT RAISE(ABORT, 'Step 7 migration aborted');
+      END;
+    `)
+    failDb.close()
+
+    // Step 8b rollback: restoreBackup passes Steps 2/3, swaps in v6FailPath, fails Step 7, rolls back to .orig.tmp
+    await assert.rejects(() => backupMod.restoreBackup('full_v6_step7_fail.db'), /Step 7 migration aborted/)
+    assert.equal(databaseMod.isDbMaintenanceLocked(), false)
+    assert.equal(fs.existsSync(`${databaseMod.getDbPath()}.orig.tmp`), false)
+    assert.equal(fs.existsSync(`${databaseMod.getDbPath()}.restore.tmp`), false)
+    const subsAfterRollback = await invoke('subjects:getAll')
+    assert.equal(subsAfterRollback.length, 1)
+    assert.equal(subsAfterRollback[0].id, liveSub.id)
+    assert.equal(subsAfterRollback[0].name, 'Live Guarded Course')
+
+    // Valid full-schema v6 backup restores and upgrades cleanly to v7
+    await backupMod.restoreBackup('full_v6_snapshot.db')
+    assert.equal(databaseMod.getSchemaVersion(), CURRENT_SCHEMA_VERSION)
+    const subsAfterV6Restore = await invoke('subjects:getAll')
+    assert.equal(subsAfterV6Restore.length, 1)
+    assert.equal(subsAfterV6Restore[0].name, 'V6 Course')
+  })
+})
+
 await runSuite('Electron Backup & Recovery Suite')

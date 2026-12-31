@@ -808,14 +808,19 @@ function applyMigrationV7(db: Database.Database, nowIso: string): void {
   db.pragma('user_version = 7')
 }
 
-export function runMigrationsOnDb(db: Database.Database): void {
+export function runMigrationsOnDb(
+  db: Database.Database,
+  targetVersion: number = CURRENT_SCHEMA_VERSION
+): void {
   const currentVersion = getSchemaVersion(db)
 
   if (currentVersion > CURRENT_SCHEMA_VERSION) {
     throw new IncompatibleDatabaseVersionError(currentVersion, CURRENT_SCHEMA_VERSION)
   }
 
-  if (currentVersion === CURRENT_SCHEMA_VERSION) {
+  const effectiveTarget = Math.min(CURRENT_SCHEMA_VERSION, Math.max(currentVersion, targetVersion))
+
+  if (currentVersion >= effectiveTarget) {
     return
   }
 
@@ -842,31 +847,31 @@ export function runMigrationsOnDb(db: Database.Database): void {
       createFreshV4Schema(db, nowIso)
     } else {
       let version = currentVersion
-      if (version === 0) {
+      if (version === 0 && effectiveTarget >= 1) {
         applyMigrationV1(db, nowIso)
         version = 1
       }
-      if (version < 2) {
+      if (version < 2 && effectiveTarget >= 2) {
         applyMigrationV2(db, nowIso)
         version = 2
       }
-      if (version < 3) {
+      if (version < 3 && effectiveTarget >= 3) {
         applyMigrationV3(db, nowIso)
         version = 3
       }
-      if (version < 4) {
+      if (version < 4 && effectiveTarget >= 4) {
         applyMigrationV4(db, nowIso)
         version = 4
       }
-      if (version < 5) {
+      if (version < 5 && effectiveTarget >= 5) {
         applyMigrationV5(db, nowIso)
         version = 5
       }
-      if (version < 6) {
+      if (version < 6 && effectiveTarget >= 6) {
         applyMigrationV6(db, nowIso)
         version = 6
       }
-      if (version < 7) {
+      if (version < 7 && effectiveTarget >= 7) {
         applyMigrationV7(db, nowIso)
       }
     }

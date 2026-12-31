@@ -1,3 +1,4 @@
+// Inline SVG icon components using icon geometry derived from Lucide Icons (ISC License).
 import React from 'react'
 
 interface IconProps {

@@ -314,4 +314,52 @@ describe('gradeMath across 4.0, 5.0, 10.0, percentage, and custom scales', () =>
     expect(sem.cgpaCredits).toBe(7)
     expect(sem.sgpa).toBeCloseTo((4 * 4.0 + 3 * 0.0) / 7, 9)
   })
+
+  it('assigns 0 grade points and failing label when custom scale omits a 0% band or threshold fails', () => {
+    const customNoZeroBand: GradingScaleConfig = normalizeAndValidateGradingConfig({
+      name: 'Custom Minimum 50 Only',
+      institution_name: null,
+      scale_type: 'custom',
+      max_points: 10,
+      passing_percentage: 50,
+      passing_grade_label: 'Pass',
+      bands: [
+        { label: 'Distinction', min_percentage: 75, grade_points: 10, is_passing: true },
+        { label: 'Pass', min_percentage: 50, grade_points: 6, is_passing: true },
+      ],
+    })
+
+    const subAuto = makeSubject({ id: 1, name: 'Fluid Mechanics', credits: 4 })
+    const autoFail = evaluateSubjectGrade(
+      subAuto,
+      [makeAssessment(1, 1, 100, 100, 32)],
+      customNoZeroBand
+    )
+    expect(autoFail.isPassing).toBe(false)
+    expect(autoFail.gradeLabel).toBe('F')
+    expect(autoFail.gradePoints).toBe(0)
+    expect(autoFail.numericValueForGpa).toBe(0)
+
+    const subManual = makeSubject({
+      id: 2,
+      name: 'Process Control',
+      credits: 3,
+      grade_entry_mode: 'manual',
+      manual_percentage: 49.5,
+    })
+    const manualFail = evaluateSubjectGrade(subManual, [], customNoZeroBand)
+    expect(manualFail.isPassing).toBe(false)
+    expect(manualFail.gradeLabel).toBe('F')
+    expect(manualFail.gradePoints).toBe(0)
+
+    // Passing boundary at exact 50% still succeeds cleanly
+    const boundaryPass = evaluateSubjectGrade(
+      subAuto,
+      [makeAssessment(2, 1, 100, 100, 50)],
+      customNoZeroBand
+    )
+    expect(boundaryPass.isPassing).toBe(true)
+    expect(boundaryPass.gradeLabel).toBe('Pass')
+    expect(boundaryPass.gradePoints).toBe(6)
+  })
 })

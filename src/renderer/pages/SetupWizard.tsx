@@ -229,54 +229,6 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
               </div>
             </div>
 
-            <div>
-              <span className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-2">
-                Attendance tracking start
-              </span>
-              <div className="space-y-2">
-                {(
-                  [
-                    {
-                      value: 'from_today' as const,
-                      title: 'Start tracking from today',
-                      desc: 'Only mark attendance from today onward. Past dates stay unmarked.',
-                    },
-                    {
-                      value: 'from_start' as const,
-                      title: 'Backfill from semester start (paused until timetable & holidays are ready)',
-                      desc: 'Keeps auto-backfill paused until you finish adding your timetable and holidays.',
-                    },
-                  ]
-                ).map((opt) => (
-                  <label
-                    key={opt.value}
-                    className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
-                      trackingStartMode === opt.value
-                        ? 'border-[#4f46e5] bg-indigo-50/70 dark:border-[#6366f1] dark:bg-indigo-500/15'
-                        : 'border-slate-200 dark:border-white/[0.08] bg-slate-50/60 dark:bg-[#0b0d12]/60 hover:bg-slate-100/70 dark:hover:bg-[#1a1f2e]'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="wizard-tracking-mode"
-                      value={opt.value}
-                      checked={trackingStartMode === opt.value}
-                      onChange={() => setTrackingStartMode(opt.value)}
-                      className="mt-0.5 text-[#4f46e5]"
-                    />
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
-                        {opt.title}
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        {opt.desc}
-                      </div>
-                    </div>
-                  </label>
-                ))}
-              </div>
-            </div>
-
             {error && (
               <p className="text-xs font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 px-3 py-2 rounded-lg">
                 {error}
@@ -459,54 +411,6 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
         {step === 3 && (
           <div className="space-y-5">
             <GradingProfileEditor value={gradingConfig} onChange={setGradingConfig} compact />
-
-            <div>
-              <span className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-2">
-                Attendance tracking start
-              </span>
-              <div className="space-y-2">
-                {(
-                  [
-                    {
-                      value: 'from_today' as const,
-                      title: 'Start tracking from today',
-                      desc: 'Only mark attendance from today onward. Past dates stay unmarked.',
-                    },
-                    {
-                      value: 'from_start' as const,
-                      title: 'Backfill from semester start (paused until timetable & holidays are ready)',
-                      desc: 'Keeps auto-backfill paused until you finish adding your timetable and holidays.',
-                    },
-                  ]
-                ).map((opt) => (
-                  <label
-                    key={opt.value}
-                    className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
-                      trackingStartMode === opt.value
-                        ? 'border-[#4f46e5] bg-indigo-50/70 dark:border-[#6366f1] dark:bg-indigo-500/15'
-                        : 'border-slate-200 dark:border-white/[0.08] bg-slate-50/60 dark:bg-[#0b0d12]/60 hover:bg-slate-100/70 dark:hover:bg-[#1a1f2e]'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="wizard-tracking-mode"
-                      value={opt.value}
-                      checked={trackingStartMode === opt.value}
-                      onChange={() => setTrackingStartMode(opt.value)}
-                      className="mt-0.5 text-[#4f46e5]"
-                    />
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
-                        {opt.title}
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        {opt.desc}
-                      </div>
-                    </div>
-                  </label>
-                ))}
-              </div>
-            </div>
 
             {error && (
               <p className="text-xs font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 px-3 py-2 rounded-lg">

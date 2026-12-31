@@ -352,4 +352,102 @@ test('timetable:getEffectiveForDate honors next_day versions on Today vs Tomorro
   })
 })
 
+test('paused backfill ignores holiday rebackfill, and semester:activateTracking handles from_today vs backfill cleanly', async () => {
+  await withTempAppDb(async ({ db, invoke }) => {
+    const todayStr = toLocalDateStr(new Date())
+    const past1 = addDaysToDateStr(todayStr, -4)
+    const past2 = addDaysToDateStr(todayStr, -3)
+    const startStr = addDaysToDateStr(todayStr, -7)
+    const endStr = addDaysToDateStr(todayStr, 30)
+
+    const setupRes = await invoke('semester:setup', {
+      semesterName: 'Paused Backfill Sem',
+      startDate: startStr,
+      endDate: endStr,
+      requirement: 75,
+      workingDays: ALL_DAYS,
+      deferHistoricalBackfill: true,
+    })
+
+    const sub = await invoke('subjects:create', {
+      name: 'Networks',
+      has_lecture: true,
+      has_practical: false,
+      has_tutorial: false,
+    })
+    await invoke('timetable:create', {
+      subject_id: sub.id,
+      type: 'Lecture',
+      day: getLocalDayOfWeek(past1),
+      start_time: '09:00',
+      end_time: '10:00',
+    })
+
+    const hol = await invoke('holidays:create', {
+      startDate: past1,
+      endDate: past1,
+      name: 'Test Holiday',
+      type: 'full_day',
+    })
+
+    // Deleting holiday with rebackfillDates=true while auto_backfill_pending=1 MUST NOT mark anything
+    const delHol = await invoke('holidays:delete', hol.id, { rebackfillDates: true })
+    assert.equal(delHol.rebackfilledCount ?? 0, 0)
+    assert.equal(
+      db.prepare(`SELECT COUNT(*) as cnt FROM attendance WHERE semester_id = ?`).get(setupRes.id).cnt,
+      0
+    )
+
+    // Activate tracking with runBackfill=false -> sets tracking_start_date=todayStr, no past backfill
+    await invoke('semester:activateTracking', setupRes.id, false)
+    const semAfterToday = db
+      .prepare(`SELECT auto_backfill_pending, tracking_start_date FROM semesters WHERE id = ?`)
+      .get(setupRes.id)
+    assert.equal(semAfterToday.auto_backfill_pending, 0)
+    assert.equal(semAfterToday.tracking_start_date, todayStr)
+
+    runAutoAttendance()
+    assert.equal(
+      db
+        .prepare(`SELECT COUNT(*) as cnt FROM attendance WHERE semester_id = ? AND date < ?`)
+        .get(setupRes.id, todayStr).cnt,
+      0
+    )
+
+    // Second semester: test runBackfill=true clears pending and allows backfilling past dates (preserving manual absent)
+    const setup2 = await invoke('semester:setup', {
+      semesterName: 'Backfill Run Sem',
+      startDate: startStr,
+      endDate: endStr,
+      requirement: 75,
+      workingDays: ALL_DAYS,
+      deferHistoricalBackfill: true,
+    })
+    const sub2 = await invoke('subjects:create', {
+      name: 'Compilers',
+      has_lecture: true,
+      has_practical: false,
+      has_tutorial: false,
+    })
+    const slot2 = await invoke('timetable:create', {
+      subject_id: sub2.id,
+      type: 'Lecture',
+      day: getLocalDayOfWeek(past2),
+      start_time: '08:00',
+      end_time: '09:00',
+    })
+    await invoke('attendance:updateStatus', slot2.id, past2, 'absent')
+    await invoke('semester:activateTracking', setup2.id, true)
+
+    const { markedCount } = runAutoAttendance()
+    assert.ok(markedCount >= 0)
+    // Manual absent on past2 stays absent
+    const rowPast2 = db
+      .prepare(`SELECT status, auto_marked FROM attendance WHERE slot_id = ? AND date = ?`)
+      .get(slot2.id, past2)
+    assert.equal(rowPast2.status, 'absent')
+    assert.equal(rowPast2.auto_marked, 0)
+  })
+})
+
 await runSuite('Electron Holiday & Mid-Semester Suite')

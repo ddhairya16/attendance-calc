@@ -104,10 +104,19 @@ export function registerSubjectHandlers(): void {
     }
 
     const semester = db()
-      .prepare(`SELECT id FROM semesters WHERE is_active = 1 AND is_archived = 0 ORDER BY id DESC LIMIT 1`)
-      .get() as { id: number } | undefined
+      .prepare(
+        `SELECT id, is_grades_locked FROM semesters
+         WHERE is_active = 1 AND is_archived = 0
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get() as { id: number; is_grades_locked?: number } | undefined
 
     if (!semester) throw new Error('No active semester')
+    if (semester.is_grades_locked === 1) {
+      throw new Error(
+        'Semester grades are finalized; unlock the semester in Grades before adding subjects'
+      )
+    }
 
     const result = db()
       .prepare(
@@ -310,6 +319,17 @@ export function registerSubjectHandlers(): void {
         .get(id) as Subject | undefined
       if (!subject) throw new Error('Subject not found')
 
+      const semState = db()
+        .prepare(`SELECT is_archived, is_grades_locked FROM semesters WHERE id = ?`)
+        .get(subject.semester_id) as
+        | { is_archived: number; is_grades_locked: number }
+        | undefined
+      if (semState?.is_grades_locked === 1) {
+        throw new Error(
+          'Semester grades are finalized; unlock the semester in Grades before deleting or archiving subjects'
+        )
+      }
+
       const attendanceCount = (
         db().prepare(`SELECT COUNT(*) as cnt FROM attendance WHERE subject_id = ?`).get(id) as {
           cnt: number
@@ -425,6 +445,15 @@ export function registerSubjectHandlers(): void {
       .get(id) as Subject | undefined
     if (!subject) throw new Error('Subject not found')
 
+    const semState = db()
+      .prepare(`SELECT is_grades_locked FROM semesters WHERE id = ?`)
+      .get(subject.semester_id) as { is_grades_locked: number } | undefined
+    if (semState?.is_grades_locked === 1) {
+      throw new Error(
+        'Semester grades are finalized; unlock the semester in Grades before restoring subjects'
+      )
+    }
+
     if (subject.is_archived !== 1) {
       return { ok: true }
     }
@@ -512,8 +541,19 @@ export function registerSubjectHandlers(): void {
   ipcMain.handle('subjects:getPurgeSummary', (_e, id: number): PurgeSummary => {
     validatePositiveInt(id, 'subject id')
 
-    const subject = db().prepare(`SELECT id FROM subjects WHERE id = ?`).get(id)
+    const subject = db()
+      .prepare(`SELECT id, semester_id FROM subjects WHERE id = ?`)
+      .get(id) as { id: number; semester_id: number } | undefined
     if (!subject) throw new Error('Subject not found')
+
+    const semState = db()
+      .prepare(`SELECT is_grades_locked FROM semesters WHERE id = ?`)
+      .get(subject.semester_id) as { is_grades_locked: number } | undefined
+    if (semState?.is_grades_locked === 1) {
+      throw new Error(
+        'Semester grades are finalized; unlock the semester in Grades before permanently deleting subjects'
+      )
+    }
 
     const slotCount = (
       db().prepare(`SELECT COUNT(*) as cnt FROM timetable_slots WHERE subject_id = ?`).get(id) as {
@@ -572,8 +612,19 @@ export function registerSubjectHandlers(): void {
   ipcMain.handle('subjects:purge', (_e, id: number) => {
     validatePositiveInt(id, 'subject id')
 
-    const subject = db().prepare(`SELECT id FROM subjects WHERE id = ?`).get(id)
+    const subject = db()
+      .prepare(`SELECT id, semester_id FROM subjects WHERE id = ?`)
+      .get(id) as { id: number; semester_id: number } | undefined
     if (!subject) throw new Error('Subject not found')
+
+    const semState = db()
+      .prepare(`SELECT is_grades_locked FROM semesters WHERE id = ?`)
+      .get(subject.semester_id) as { is_grades_locked: number } | undefined
+    if (semState?.is_grades_locked === 1) {
+      throw new Error(
+        'Semester grades are finalized; unlock the semester in Grades before permanently deleting subjects'
+      )
+    }
 
     const purgeTx = db().transaction(() => {
       db().prepare(`DELETE FROM attendance_adjustment_audit WHERE subject_id = ?`).run(id)

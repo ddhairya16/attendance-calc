@@ -538,9 +538,14 @@ export function registerSemesterHandlers(): void {
     validatePositiveInt(id, 'semester id')
 
     const row = db()
-      .prepare(`SELECT id, is_active FROM semesters WHERE id = ?`)
-      .get(id) as { id: number; is_active: number } | undefined
+      .prepare(`SELECT id, is_active, is_grades_locked FROM semesters WHERE id = ?`)
+      .get(id) as { id: number; is_active: number; is_grades_locked?: number } | undefined
     if (!row) throw new Error('Semester not found')
+    if (row.is_grades_locked === 1) {
+      throw new Error(
+        'Semester grades are finalized; unlock the semester in Grades before permanently deleting it'
+      )
+    }
 
     const purgeTx = db().transaction(() => {
       db().prepare(`DELETE FROM attendance_adjustment_audit WHERE semester_id = ?`).run(id)

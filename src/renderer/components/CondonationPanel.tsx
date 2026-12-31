@@ -168,6 +168,10 @@ export default function CondonationPanel({
   }
 
   const openEditForm = (adj: AttendanceAdjustmentAccounted) => {
+    if (adj.subject_is_archived === 1) {
+      toast('Restore this archived subject first before editing its adjustment', 'info')
+      return
+    }
     setEditingAdj(adj)
     setFormSubjectId(String(adj.subject_id))
     setFormCategory(adj.category)
@@ -218,8 +222,10 @@ export default function CondonationPanel({
           setSavingForm(false)
           return
         }
+        const archivedOriginal =
+          editingAdj.subject_is_archived === 1 || !subjects.some((s) => s.id === editingAdj.subject_id)
         await window.api.condonation.update(editingAdj.id, {
-          subject_id: sid,
+          subject_id: archivedOriginal ? editingAdj.subject_id : sid,
           component_type: formComponent || null,
           category: formCategory,
           start_date: formStartDate,
@@ -348,8 +354,8 @@ export default function CondonationPanel({
               {subjectName ? ` — ${subjectName}` : ''}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Actual attendance records remain untouched; approved units apply only to eligible
-              recorded absences.
+              1 unit = 1 recorded absent class. Actual records stay unchanged; component-specific and
+              narrower-range adjustments claim eligible absences first so no absence is credited twice.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -481,9 +487,20 @@ export default function CondonationPanel({
                   </label>
                   <select
                     value={formSubjectId}
+                    disabled={
+                      !!editingAdj &&
+                      (editingAdj.subject_is_archived === 1 ||
+                        !subjects.some((s) => s.id === editingAdj.subject_id))
+                    }
                     onChange={(e) => setFormSubjectId(e.target.value)}
-                    className="input text-xs py-1.5"
+                    className="input text-xs py-1.5 disabled:opacity-60"
                   >
+                    {editingAdj &&
+                      !subjects.some((s) => s.id === editingAdj.subject_id) && (
+                        <option value={editingAdj.subject_id}>
+                          {editingAdj.subject_name ?? 'Archived Subject'} (Archived)
+                        </option>
+                      )}
                     {subjects.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name}
@@ -645,6 +662,7 @@ export default function CondonationPanel({
             {visibleAdjustments.map((adj) => {
               const cat = CATEGORY_META[adj.category]
               const st = STATUS_META[adj.approval_status]
+              const isSubjectArchived = adj.subject_is_archived === 1
               return (
                 <div key={adj.id} className="p-4 space-y-2.5">
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -664,6 +682,11 @@ export default function CondonationPanel({
                         {!subjectId && adj.subject_name && (
                           <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                             {adj.subject_name}
+                          </span>
+                        )}
+                        {isSubjectArchived && (
+                          <span className="badge bg-slate-100 text-slate-600 dark:bg-[#1a1f2e] dark:text-slate-400 text-[10px]">
+                            Archived subject
                           </span>
                         )}
                       </div>
@@ -691,8 +714,14 @@ export default function CondonationPanel({
                       {adj.approval_status !== 'approved' && (
                         <button
                           type="button"
+                          disabled={isSubjectArchived}
+                          title={
+                            isSubjectArchived
+                              ? 'Restore archived subject before deciding adjustments'
+                              : undefined
+                          }
                           onClick={() => openDecision(adj, 'approved')}
-                          className="btn-secondary text-xs py-1 px-2.5 text-emerald-700 dark:text-emerald-300"
+                          className="btn-secondary text-xs py-1 px-2.5 text-emerald-700 dark:text-emerald-300 disabled:opacity-45 disabled:cursor-not-allowed"
                         >
                           <IconCheck size={12} />
                           Approve
@@ -701,8 +730,14 @@ export default function CondonationPanel({
                       {adj.approval_status === 'pending' && (
                         <button
                           type="button"
+                          disabled={isSubjectArchived}
+                          title={
+                            isSubjectArchived
+                              ? 'Restore archived subject before deciding adjustments'
+                              : undefined
+                          }
                           onClick={() => openDecision(adj, 'rejected')}
-                          className="btn-secondary text-xs py-1 px-2.5 text-red-600 dark:text-red-400"
+                          className="btn-secondary text-xs py-1 px-2.5 text-red-600 dark:text-red-400 disabled:opacity-45 disabled:cursor-not-allowed"
                         >
                           <IconX size={12} />
                           Reject
@@ -711,25 +746,43 @@ export default function CondonationPanel({
                       {adj.approval_status !== 'pending' && (
                         <button
                           type="button"
+                          disabled={isSubjectArchived}
+                          title={
+                            isSubjectArchived
+                              ? 'Restore archived subject before revoking adjustments'
+                              : undefined
+                          }
                           onClick={() => void revokeToPending(adj)}
-                          className="btn-secondary text-xs py-1 px-2.5"
+                          className="btn-secondary text-xs py-1 px-2.5 disabled:opacity-45 disabled:cursor-not-allowed"
                         >
                           Revoke to Pending
                         </button>
                       )}
                       <button
                         type="button"
+                        disabled={isSubjectArchived}
+                        title={
+                          isSubjectArchived
+                            ? 'Restore archived subject before editing adjustment'
+                            : 'Edit adjustment'
+                        }
                         onClick={() => openEditForm(adj)}
                         aria-label="Edit adjustment"
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1a1f2e]"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1a1f2e] disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <IconPencil size={13} />
                       </button>
                       <button
                         type="button"
+                        disabled={isSubjectArchived}
+                        title={
+                          isSubjectArchived
+                            ? 'Restore archived subject before deleting adjustment'
+                            : 'Delete adjustment'
+                        }
                         onClick={() => setDeleteTarget(adj)}
                         aria-label="Delete adjustment"
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <IconTrash size={13} />
                       </button>

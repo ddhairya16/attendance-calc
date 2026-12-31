@@ -97,6 +97,7 @@ export default function DashboardTodayPanel({
         type: 'updateStatus',
         slotId: rec.slot_id,
         occurrenceId: rec.occurrence_id ?? null,
+        subjectId: rec.subject_id ?? null,
         date: today,
         oldStatus: rec.id !== null ? rec.status : null,
         newStatus: nextStatus,
@@ -127,6 +128,7 @@ export default function DashboardTodayPanel({
       const items = elapsedOrActiveActionable.map((r) => ({
         slotId: r.slot_id,
         occurrenceId: r.occurrence_id ?? null,
+        subjectId: r.subject_id ?? null,
         oldStatus: r.id !== null ? r.status : null,
         newStatus: targetStatus,
       }))
@@ -168,10 +170,11 @@ export default function DashboardTodayPanel({
               </span>
             )}
           </div>
-          {upcomingCount > 0 && elapsedOrActiveActionable.length > 0 && !isHoliday && (
+          {upcomingCount > 0 && !isHoliday && (
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              Batch actions only apply to started/completed classes ({upcomingCount} upcoming left
-              unmarked).
+              {elapsedOrActiveActionable.length > 0
+                ? `Batch actions only apply to started/completed classes (${upcomingCount} upcoming left unmarked).`
+                : `Upcoming classes require confirmation before marking Present or Absent early.`}
             </p>
           )}
         </div>

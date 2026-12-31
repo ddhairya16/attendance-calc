@@ -460,6 +460,7 @@ export default function SettingsPage() {
     setBusySemId(s.id)
     try {
       await window.api.semester.archive(s.id)
+      clearUndoHistory()
       if (!mountedRef.current) return
       toast(`Archived "${s.name}"`, 'info')
       skipNextAttendanceEventRef.current = true
@@ -1220,6 +1221,11 @@ export default function SettingsPage() {
       {/* Condonation Policy */}
       {semester && (
         <Section title="Attendance Condonation Policy">
+          <div className="px-4 py-2.5 bg-slate-50/70 dark:bg-[#0b0d12]/60 border-b border-slate-100 dark:border-white/[0.06] text-xs text-slate-500 dark:text-slate-400">
+            1 condonation unit equals 1 recorded absent class. Counting as attended adds applied units
+            to attended classes; excluding removes them from counted total. Overlapping adjustments never
+            double-credit the same absence.
+          </div>
           <Row label="Calculation policy for excused absences">
             <select
               aria-label="Condonation calculation policy"
@@ -1646,6 +1652,12 @@ export default function SettingsPage() {
 
       {/* Import / Export */}
       <Section title="Data">
+        <div className="px-4 py-2.5 bg-slate-50/70 dark:bg-[#0b0d12]/60 border-b border-slate-100 dark:border-white/[0.06] text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+          <strong>Export</strong> saves a full JSON snapshot of the active semester (attendance, grades,
+          events, tasks, and adjustments). <strong>Import</strong> creates a new semester from structure
+          only (subjects, timetable slots, holidays, chapters) — use <strong>Backups → Restore</strong>{' '}
+          to restore a complete database.
+        </div>
         <Row label="Export active semester data as JSON">
           <button type="button" onClick={() => void handleExport()} className="btn-secondary text-xs">
             <IconDownload size={13} />

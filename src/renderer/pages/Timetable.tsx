@@ -13,6 +13,7 @@ import type {
 import AddOccurrenceModal from '../components/AddOccurrenceModal'
 import ConfirmModal from '../components/ConfirmModal'
 import { toast } from '../components/Toast'
+import { invalidateUndoForSlot } from '../utils/undoRedo'
 import {
   IconPlus,
   IconPencil,
@@ -315,6 +316,7 @@ export default function TimetablePage() {
     setBusySlotId(confirmDeleteId)
     try {
       const res = await window.api.timetable.delete(confirmDeleteId, deleteApplyMode)
+      invalidateUndoForSlot(confirmDeleteId)
       if (editId === confirmDeleteId) {
         setShowForm(false)
         setEditId(null)

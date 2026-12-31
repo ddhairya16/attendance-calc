@@ -3,9 +3,15 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { ROOT_DIR, removeDirSafe, runSuite, test } from './helpers/electronHarness.mjs'
+import {
+  ROOT_DIR,
+  removeDirSafe,
+  resolveElectronExecutable,
+  runSuite,
+  test,
+} from './helpers/electronHarness.mjs'
 
-const ELECTRON_EXE = path.join(ROOT_DIR, 'node_modules', 'electron', 'dist', 'electron.exe')
+const ELECTRON_EXE = resolveElectronExecutable()
 const SMOKE_ENTRY = path.join(ROOT_DIR, 'tests', 'electron', 'helpers', 'smokeEntry.cjs')
 
 test('launches real hidden BrowserWindow with sandbox/contextIsolation, verifies window.api, IPC round-trip, and zero errors', () => {

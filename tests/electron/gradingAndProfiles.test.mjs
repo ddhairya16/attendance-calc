@@ -228,6 +228,19 @@ test('finalizeSemester freezes recorded_result_json, blocks credit/grade/assessm
       () => invoke('grading:updateSemesterSnapshot', sem1.id, getPresetConfig('gpa_10')),
       /finalized/i
     )
+    await assert.rejects(
+      () =>
+        invoke('subjects:create', {
+          name: 'Blocked New Subject',
+          has_lecture: true,
+          has_practical: false,
+          has_tutorial: false,
+        }),
+      /finalized/i
+    )
+    await assert.rejects(() => invoke('subjects:delete', sub1.id), /finalized/i)
+    await assert.rejects(() => invoke('subjects:purge', sub1.id), /finalized/i)
+    await assert.rejects(() => invoke('semester:purge', sem1.id), /finalized/i)
 
     // Non-grade subject updates (e.g. name change with unchanged credits) remain allowed
     await invoke('subjects:update', sub1.id, { name: 'Algorithms Honors', credits: 4 })

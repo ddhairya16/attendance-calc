@@ -534,6 +534,11 @@ export default function GradesPage() {
               ))}
             </div>
           )}
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
+            Rules: 0-credit, pass/fail, audit, and archived semesters are excluded from CGPA;
+            incompatible grading scales are never converted; live assessment averages normalize across
+            currently graded items; in Manual mode, Grade Label takes precedence over Percentage.
+          </p>
         </div>
       </div>
 

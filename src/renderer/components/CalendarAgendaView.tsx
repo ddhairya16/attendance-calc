@@ -187,6 +187,7 @@ export default function CalendarAgendaView({
         type: 'updateStatus',
         slotId: rec.slot_id,
         occurrenceId: occId,
+        subjectId: rec.subject_id ?? null,
         date: rec.date,
         oldStatus: rec.status,
         newStatus: targetStatus,

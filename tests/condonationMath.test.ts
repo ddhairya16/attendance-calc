@@ -160,4 +160,33 @@ describe('calculateAdjustedAttendanceStats policy math', () => {
     expect(clamped.present).toBe(10)
     expect(clamped.absent).toBe(0)
   })
+
+  it('recomputes allocations cleanly when an underlying absence disappears or shifts to present', () => {
+    const initialAbsences: EligibleAbsenceInput[] = [
+      { id: 1, subject_id: 1, slot_type: 'Lecture', date: '2026-02-01', start_time: '09:00' },
+      { id: 2, subject_id: 1, slot_type: 'Lecture', date: '2026-02-02', start_time: '09:00' },
+      { id: 3, subject_id: 1, slot_type: 'Lecture', date: '2026-02-03', start_time: '09:00' },
+    ]
+    const approved = makeAdj({
+      id: 100,
+      subject_id: 1,
+      approval_status: 'approved',
+      requested_units: 2,
+      approved_units: 2,
+    })
+
+    const before = allocateCondonations(initialAbsences, [approved])
+    expect(before.accountedById.get(100)?.allocatedAbsenceIds).toEqual([1, 2])
+    expect(before.accountedById.get(100)?.appliedUnits).toBe(2)
+    expect(before.accountedById.get(100)?.unusedUnits).toBe(0)
+
+    // Simulate absence #1 & #2 being corrected/cancelled -> only #3 remains
+    const afterTwoCorrected = allocateCondonations([initialAbsences[2]], [approved])
+    const acc = afterTwoCorrected.accountedById.get(100)!
+    expect(acc.allocatedAbsenceIds).toEqual([3])
+    expect(acc.approvedUnits).toBe(2)
+    expect(acc.appliedUnits).toBe(1)
+    expect(acc.unusedUnits).toBe(1)
+    expect(acc.approvedUnits).toBe(acc.appliedUnits + acc.unusedUnits)
+  })
 })

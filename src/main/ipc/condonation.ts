@@ -38,7 +38,8 @@ function getActiveSemesterId(db: Database.Database): number | null {
 function validateSubjectInSemester(
   db: Database.Database,
   semesterId: number,
-  rawSubjectId: unknown
+  rawSubjectId: unknown,
+  actionLabel = 'add'
 ): number {
   const subjectId = validatePositiveInt(rawSubjectId, 'subject_id')
   const row = db
@@ -48,9 +49,35 @@ function validateSubjectInSemester(
     throw new Error('Subject not found in semester')
   }
   if (row.is_archived !== 0) {
-    throw new Error('Cannot add condonation adjustments for an archived subject')
+    throw new Error(`Cannot ${actionLabel} condonation adjustments for an archived subject`)
   }
   return subjectId
+}
+
+function assertEditableAdjustmentContext(
+  db: Database.Database,
+  semesterId: number,
+  subjectId: number,
+  actionLabel: string
+): void {
+  const row = db
+    .prepare(
+      `SELECT s.is_archived as sub_archived, sem.is_archived as sem_archived
+       FROM subjects s
+       JOIN semesters sem ON sem.id = s.semester_id
+       WHERE s.id = ? AND sem.id = ?`
+    )
+    .get(subjectId, semesterId) as { sub_archived: number; sem_archived: number } | undefined
+
+  if (!row) {
+    throw new Error('Adjustment subject or semester not found')
+  }
+  if (row.sem_archived !== 0) {
+    throw new Error(`Cannot ${actionLabel} condonation adjustments in an archived semester`)
+  }
+  if (row.sub_archived !== 0) {
+    throw new Error(`Cannot ${actionLabel} condonation adjustments for an archived subject`)
+  }
 }
 
 function parseOptionalComponent(raw: unknown): ComponentType | null {
@@ -226,9 +253,11 @@ export function registerCondonationHandlers(): void {
         .get(id) as AttendanceAdjustment | undefined
       if (!current) throw new Error('Adjustment not found')
 
+      assertEditableAdjustmentContext(db(), current.semester_id, current.subject_id, 'edit')
+
       const subjectId =
         payload.subject_id !== undefined
-          ? validateSubjectInSemester(db(), current.semester_id, payload.subject_id)
+          ? validateSubjectInSemester(db(), current.semester_id, payload.subject_id, 'edit')
           : current.subject_id
       const componentType =
         payload.component_type !== undefined
@@ -237,6 +266,13 @@ export function registerCondonationHandlers(): void {
       const category = payload.category ?? current.category
       if (!VALID_CATEGORIES.has(category)) {
         throw new Error('Invalid adjustment category')
+      }
+
+      const policy = getSemesterCondonationPolicy(db(), current.semester_id)
+      if (policy.scope_policy === 'component_only' && componentType === null) {
+        throw new Error(
+          'Active policy requires specifying a component (Lecture, Practical, or Tutorial)'
+        )
       }
 
       const startDate = payload.start_date ?? current.start_date
@@ -323,6 +359,8 @@ export function registerCondonationHandlers(): void {
         .get(id) as AttendanceAdjustment | undefined
       if (!current) throw new Error('Adjustment not found')
 
+      assertEditableAdjustmentContext(db(), current.semester_id, current.subject_id, 'decide')
+
       const nextStatus = payload.status
       const decisionNote =
         payload.decision_note !== undefined
@@ -385,6 +423,8 @@ export function registerCondonationHandlers(): void {
       .get(id) as AttendanceAdjustment | undefined
     if (!current) throw new Error('Adjustment not found')
 
+    assertEditableAdjustmentContext(db(), current.semester_id, current.subject_id, 'delete')
+
     const nowIso = new Date().toISOString()
 
     db().transaction(() => {
@@ -413,17 +453,21 @@ export function registerCondonationHandlers(): void {
       validatePositiveInt(semesterId, 'semester id')
       const sem = db()
         .prepare(
-          `SELECT id, condonation_credit_mode, condonation_scope_policy
+          `SELECT id, is_archived, condonation_credit_mode, condonation_scope_policy
            FROM semesters WHERE id = ?`
         )
         .get(semesterId) as
         | {
             id: number
+            is_archived: number
             condonation_credit_mode: CondonationCreditMode
             condonation_scope_policy: CondonationScopePolicy
           }
         | undefined
       if (!sem) throw new Error('Semester not found')
+      if (sem.is_archived !== 0) {
+        throw new Error('Cannot change condonation policy on an archived semester')
+      }
 
       const nextCreditMode = payload?.credit_mode ?? sem.condonation_credit_mode ?? 'count_as_present'
       if (nextCreditMode !== 'count_as_present' && nextCreditMode !== 'exclude_from_total') {

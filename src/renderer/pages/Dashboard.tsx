@@ -115,6 +115,7 @@ export default function Dashboard() {
   const [pendingCondonationsCount, setPendingCondonationsCount] = useState(0)
   const [addOccOpen, setAddOccOpen] = useState(false)
   const [addEventOpen, setAddEventOpen] = useState(false)
+  const [activatingTracking, setActivatingTracking] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const todayRef = useRef(todayStr)
@@ -409,6 +410,34 @@ export default function Dashboard() {
 
   const reqPct = semester?.requirement ?? 75
 
+  const handleActivateTracking = async (runBackfill: boolean) => {
+    if (!semester || activatingTracking) return
+    setActivatingTracking(true)
+    try {
+      const res = await window.api.semester.activateTracking(semester.id, runBackfill)
+      if (runBackfill) {
+        toast(
+          res.markedCount > 0
+            ? `Tracking activated — backfilled ${res.markedCount} past class${
+                res.markedCount !== 1 ? 'es' : ''
+              } as present`
+            : 'Tracking activated from semester start',
+          'success'
+        )
+      } else {
+        toast('Tracking activated from today — past dates kept unmarked', 'success')
+      }
+      window.dispatchEvent(new CustomEvent('attendance-changed'))
+      await load()
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to activate tracking', 'error')
+    } finally {
+      if (mountedRef.current) {
+        setActivatingTracking(false)
+      }
+    }
+  }
+
   const pctColor = (pct: number, req: number) =>
     pct + 1e-9 >= req
       ? 'text-emerald-600 dark:text-emerald-400'
@@ -418,6 +447,45 @@ export default function Dashboard() {
 
   return (
     <div className="p-6 max-w-5xl mx-auto space-y-6">
+      {semester?.auto_backfill_pending === 1 && (
+        <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 px-4 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="text-sm font-semibold text-amber-900 dark:text-amber-200">
+              Historical attendance tracking is paused
+            </div>
+            <p className="text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
+              Auto-attendance has not started marking classes yet so you can finish setting up
+              subjects, weekly timetable slots, and holidays first. Choose whether to backfill past
+              dates once ready, or start cleanly from today without touching past dates.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('/academics/timetable')}
+              className="btn-secondary text-xs py-1.5 px-3"
+            >
+              Open Timetable
+            </button>
+            <button
+              type="button"
+              disabled={activatingTracking}
+              onClick={() => void handleActivateTracking(false)}
+              className="btn-secondary text-xs py-1.5 px-3"
+            >
+              Start from Today (No Backfill)
+            </button>
+            <button
+              type="button"
+              disabled={activatingTracking}
+              onClick={() => void handleActivateTracking(true)}
+              className="btn-primary text-xs py-1.5 px-3"
+            >
+              {activatingTracking ? 'Activating…' : 'Backfill History & Start'}
+            </button>
+          </div>
+        </div>
+      )}
       {loadError && (
         <div className="rounded-xl border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs text-red-700 dark:text-red-300 min-w-0">
@@ -474,7 +542,7 @@ export default function Dashboard() {
                   <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums flex flex-wrap items-center gap-2">
                     <span>
                       {overall.totalLectures === 0
-                        ? 'No classes recorded yet'
+                        ? '0 counted classes yet (starts at 100% until first class is recorded)'
                         : `${overall.attended} attended out of ${overall.totalLectures} counted classes`}
                     </span>
                     {(overall.condonedCount ?? 0) > 0 && overall.adjustedPercentage !== undefined && (

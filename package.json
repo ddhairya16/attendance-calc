@@ -18,15 +18,25 @@
     "rebuild-native": "electron-rebuild -f -w better-sqlite3",
     "dist": "npm run build && electron-builder --win",
     "dist:dir": "npm run build && electron-builder --win --dir",
-    "lint": "eslint src --ext ts,tsx"
+    "lint": "tsc --noEmit && tsc -p tsconfig.main.json --noEmit"
   },
   "keywords": [
     "attendance",
+    "academic-os",
     "electron",
-    "student"
+    "student",
+    "gpa"
   ],
-  "author": "Attendance Tracker",
+  "author": "Dhairya <ddhairya16@gmail.com>",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ddhairya16/attendance-calc.git"
+  },
+  "homepage": "https://github.com/ddhairya16/attendance-calc#readme",
+  "bugs": {
+    "url": "https://github.com/ddhairya16/attendance-calc/issues"
+  },
   "devDependencies": {
     "@electron/rebuild": "^3.7.2",
     "@types/better-sqlite3": "^7.6.11",

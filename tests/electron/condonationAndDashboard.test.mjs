@@ -169,11 +169,22 @@ test('condonation lifecycle: pending/approved/rejected/revoked/deleted, overlap 
     assert.equal(excludedStats[0].adjustedTotal, 4)
     assert.equal(excludedStats[0].adjustedPercentage, 75)
 
-    // Also verify component_only policy blocks subject-wide adjustment while allowing component-specific
+    // Also verify component_only policy blocks subject-wide adjustment while allowing component-specific, AND condonation:update enforces component_only
     await invoke('condonation:updatePolicy', sem.id, { scope_policy: 'component_only' })
     const blockedByScope = await invoke('condonation:getAll', sub.id)
+    const a1BlockedCheck = blockedByScope.adjustments.find((a) => a.id === adj1Id)
     const a2BlockedCheck = blockedByScope.adjustments.find((a) => a.id === adj2Id)
+    assert.equal(a1BlockedCheck.appliedUnits, 0) // subject-wide dropped cleanly to 0 applied!
+    assert.equal(a1BlockedCheck.unusedUnits, 1)
     assert.equal(a2BlockedCheck.appliedUnits, 1) // Practical-specific still applies
+
+    const scopeBlockedStats = await invoke('attendance:getSubjectStats')
+    assert.equal(scopeBlockedStats[0].condonedCount, 1)
+
+    await assert.rejects(
+      () => invoke('condonation:update', adj2Id, { component_type: null }),
+      /component/i
+    )
 
     // 5. Reject adj1 and test component_only scope policy blocking subject-wide or restoring on revoke/delete
     await invoke('condonation:updatePolicy', sem.id, { scope_policy: 'allow_subject_wide' })
@@ -216,6 +227,33 @@ test('condonation lifecycle: pending/approved/rejected/revoked/deleted, overlap 
 
     const delSub = await invoke('subjects:delete', sub.id)
     assert.equal(delSub.archived, true)
+
+    // Archived subject adjustment remains readable with archived flag, but create/update/decide/delete are blocked
+    const archivedList = await invoke('condonation:getAll', sub.id)
+    assert.equal(archivedList.adjustments.length, 1)
+    assert.equal(archivedList.adjustments[0].subject_is_archived, 1)
+
+    await assert.rejects(
+      () =>
+        invoke('condonation:create', {
+          subject_id: sub.id,
+          category: 'medical',
+          start_date: '2026-01-19',
+          end_date: '2026-01-19',
+          requested_units: 1,
+        }),
+      /archived/i
+    )
+    await assert.rejects(
+      () => invoke('condonation:update', adj1Id, { reason: 'Should fail on archived' }),
+      /archived/i
+    )
+    await assert.rejects(
+      () => invoke('condonation:decide', adj1Id, { status: 'approved', approved_units: 1 }),
+      /archived/i
+    )
+    await assert.rejects(() => invoke('condonation:delete', adj1Id), /archived/i)
+
     const purgeSum = await invoke('subjects:getPurgeSummary', sub.id)
     assert.equal(purgeSum.adjustmentCount, 1)
 
@@ -228,6 +266,75 @@ test('condonation lifecycle: pending/approved/rejected/revoked/deleted, overlap 
       db.prepare(`SELECT COUNT(*) as cnt FROM attendance_adjustment_audit WHERE subject_id = ?`).get(sub.id).cnt,
       0
     )
+  })
+})
+
+test('approved adjustment dynamically reallocates when underlying absences are edited, cancelled, or deleted', async () => {
+  await withTempAppDb(async ({ invoke }) => {
+    await invoke('semester:setup', {
+      semesterName: 'Post Approval Mutation Sem',
+      startDate: '2026-01-01',
+      endDate: '2026-05-31',
+      requirement: 75,
+      workingDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+    })
+    const sub = await invoke('subjects:create', {
+      name: 'Process Design',
+      has_lecture: true,
+      has_practical: false,
+      has_tutorial: false,
+    })
+    const lecSlot = await invoke('timetable:create', {
+      subject_id: sub.id,
+      type: 'Lecture',
+      day: 'Mon',
+      start_time: '09:00',
+      end_time: '10:00',
+    })
+
+    // 1 present, 3 absent (Jan 12, Jan 19, Jan 26)
+    await invoke('attendance:updateStatus', lecSlot.id, '2026-01-05', 'present')
+    await invoke('attendance:updateStatus', lecSlot.id, '2026-01-12', 'absent')
+    await invoke('attendance:updateStatus', lecSlot.id, '2026-01-19', 'absent')
+    await invoke('attendance:updateStatus', lecSlot.id, '2026-01-26', 'absent')
+
+    const { id: adjId } = await invoke('condonation:create', {
+      subject_id: sub.id,
+      component_type: 'Lecture',
+      category: 'medical',
+      start_date: '2026-01-10',
+      end_date: '2026-01-31',
+      requested_units: 2,
+    })
+    await invoke('condonation:decide', adjId, { status: 'approved', approved_units: 2 })
+
+    let res = await invoke('condonation:getAll', sub.id)
+    assert.equal(res.adjustments[0].approvedUnits, 2)
+    assert.equal(res.adjustments[0].appliedUnits, 2)
+    assert.equal(res.adjustments[0].unusedUnits, 0)
+
+    // Mutate Jan 12 from absent -> present: approved adjustment shifts onto Jan 19 & Jan 26!
+    await invoke('attendance:updateStatus', lecSlot.id, '2026-01-12', 'present')
+    res = await invoke('condonation:getAll', sub.id)
+    assert.equal(res.adjustments[0].appliedUnits, 2)
+    assert.equal(res.adjustments[0].unusedUnits, 0)
+    let stats = await invoke('attendance:getSubjectStats')
+    assert.equal(stats[0].present, 2) // actual: Jan 5 & Jan 12
+    assert.equal(stats[0].absent, 2) // actual: Jan 19 & Jan 26
+    assert.equal(stats[0].condonedCount, 2)
+    assert.equal(stats[0].adjustedPresent, 4)
+
+    // Cancel Jan 19 and delete Jan 26 record -> 0 eligible absences remain!
+    await invoke('attendance:updateStatus', lecSlot.id, '2026-01-19', 'cancelled')
+    await invoke('attendance:deleteRecord', lecSlot.id, '2026-01-26')
+    res = await invoke('condonation:getAll', sub.id)
+    assert.equal(res.adjustments[0].approvedUnits, 2)
+    assert.equal(res.adjustments[0].appliedUnits, 0)
+    assert.equal(res.adjustments[0].unusedUnits, 2)
+    stats = await invoke('attendance:getSubjectStats')
+    assert.equal(stats[0].condonedCount, undefined)
+    assert.equal(stats[0].present, 2)
+    assert.equal(stats[0].absent, 0)
   })
 })
 

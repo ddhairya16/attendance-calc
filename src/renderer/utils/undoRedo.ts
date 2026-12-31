@@ -5,6 +5,7 @@ export type SingleUndoAction = {
   type: 'updateStatus'
   slotId?: number | null
   occurrenceId?: number | null
+  subjectId?: number | null
   date: string
   oldStatus: AttendanceStatus | null
   newStatus: AttendanceStatus | null
@@ -16,6 +17,7 @@ export type BatchUndoAction = {
   items: {
     slotId?: number | null
     occurrenceId?: number | null
+    subjectId?: number | null
     oldStatus: AttendanceStatus | null
     newStatus: AttendanceStatus | null
   }[]
@@ -44,6 +46,80 @@ export function clearUndoHistory(): void {
   redoStack = []
 }
 
+function pruneStackWhere(
+  stack: UndoAction[],
+  shouldDropTarget: (target: {
+    slotId?: number | null
+    occurrenceId?: number | null
+    subjectId?: number | null
+    date: string
+  }) => boolean
+): UndoAction[] {
+  const next: UndoAction[] = []
+  for (const action of stack) {
+    if (action.type === 'updateStatus') {
+      if (
+        !shouldDropTarget({
+          slotId: action.slotId,
+          occurrenceId: action.occurrenceId,
+          subjectId: action.subjectId,
+          date: action.date,
+        })
+      ) {
+        next.push(action)
+      }
+    } else {
+      const keptItems = action.items.filter(
+        (item) =>
+          !shouldDropTarget({
+            slotId: item.slotId,
+            occurrenceId: item.occurrenceId,
+            subjectId: item.subjectId,
+            date: action.date,
+          })
+      )
+      if (keptItems.length > 0) {
+        next.push({ ...action, items: keptItems })
+      }
+    }
+  }
+  return next
+}
+
+/**
+ * Selectively prunes undo/redo entries referencing a specific slot (optionally from `fromDate` onward)
+ * so archival/deletion does not wipe unrelated undo history.
+ */
+export function invalidateUndoForSlot(slotId: number, fromDate?: string | null): void {
+  const pred = (t: { slotId?: number | null; date: string }) =>
+    t.slotId === slotId && (!fromDate || t.date >= fromDate)
+  undoStack = pruneStackWhere(undoStack, pred)
+  redoStack = pruneStackWhere(redoStack, pred)
+}
+
+/**
+ * Selectively prunes undo/redo entries for a subject (and optional list of its slot IDs).
+ */
+export function invalidateUndoForSubject(
+  subjectId: number,
+  slotIds: number[] = [],
+  fromDate?: string | null
+): void {
+  const slotSet = new Set(slotIds)
+  const pred = (t: { slotId?: number | null; subjectId?: number | null; date: string }) => {
+    const matchesEntity = t.subjectId === subjectId || (t.slotId != null && slotSet.has(t.slotId))
+    return matchesEntity && (!fromDate || t.date >= fromDate)
+  }
+  undoStack = pruneStackWhere(undoStack, pred)
+  redoStack = pruneStackWhere(redoStack, pred)
+}
+
+export function invalidateUndoForOccurrence(occurrenceId: number): void {
+  const pred = (t: { occurrenceId?: number | null }) => t.occurrenceId === occurrenceId
+  undoStack = pruneStackWhere(undoStack, pred)
+  redoStack = pruneStackWhere(redoStack, pred)
+}
+
 export async function performAction(action: UndoAction): Promise<void> {
   return enqueue(async () => {
     try {
@@ -64,11 +140,13 @@ export async function performAction(action: UndoAction): Promise<void> {
 
 function isMissingReferenceError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err)
+  const lower = msg.toLowerCase()
   return (
     msg.includes('FOREIGN KEY constraint failed') ||
     msg.includes('SQLITE_CONSTRAINT') ||
-    msg.toLowerCase().includes('not found') ||
-    msg.toLowerCase().includes('no such')
+    lower.includes('not found') ||
+    lower.includes('no such') ||
+    lower.includes('archived')
   )
 }
 

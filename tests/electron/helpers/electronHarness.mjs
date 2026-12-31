@@ -98,6 +98,26 @@ export async function invokeIpc(channel, ...args) {
   return await handler({}, ...args)
 }
 
+export function resolveElectronExecutable() {
+  const pathTxt = path.join(ROOT_DIR, 'node_modules', 'electron', 'path.txt')
+  if (fs.existsSync(pathTxt)) {
+    const relBin = fs.readFileSync(pathTxt, 'utf8').trim()
+    if (relBin) {
+      const candidate = path.join(ROOT_DIR, 'node_modules', 'electron', 'dist', relBin)
+      if (fs.existsSync(candidate)) {
+        return candidate
+      }
+    }
+  }
+  const fallbackName =
+    process.platform === 'darwin'
+      ? path.join('Electron.app', 'Contents', 'MacOS', 'Electron')
+      : process.platform === 'win32'
+      ? 'electron.exe'
+      : 'electron'
+  return path.join(ROOT_DIR, 'node_modules', 'electron', 'dist', fallbackName)
+}
+
 export function setUserDataDir(dir) {
   currentUserDataDir = dir
 }

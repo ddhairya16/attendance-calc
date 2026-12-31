@@ -2,18 +2,13 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveElectronExecutable } from './electron/helpers/electronHarness.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 const ROOT_DIR = path.resolve(__dirname, '..')
 
-const ELECTRON_EXE = path.join(
-  ROOT_DIR,
-  'node_modules',
-  'electron',
-  'dist',
-  process.platform === 'win32' ? 'electron.exe' : 'electron'
-)
+const ELECTRON_EXE = resolveElectronExecutable()
 
 const DIST_MAIN_ENTRY = path.join(ROOT_DIR, 'dist', 'main', 'main', 'index.js')
 const DIST_RENDERER_HTML = path.join(ROOT_DIR, 'dist', 'renderer', 'index.html')

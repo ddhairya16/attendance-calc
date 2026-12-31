@@ -56,7 +56,7 @@ export function computeSemesterCondonation(
 
   const rawAdjustments = db
     .prepare(
-      `SELECT a.*, s.name as subject_name
+      `SELECT a.*, s.name as subject_name, s.is_archived as subject_is_archived
        FROM attendance_adjustments a
        JOIN subjects s ON s.id = a.subject_id
        WHERE a.semester_id = ?

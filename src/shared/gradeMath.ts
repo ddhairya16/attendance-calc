@@ -287,7 +287,13 @@ export function resolveBandForPercentage(pct: number, config: GradingScaleConfig
       return band
     }
   }
-  return sorted[sorted.length - 1]
+  const definedFailing = sorted.find((b) => !b.is_passing)
+  return {
+    label: definedFailing?.label ?? 'F',
+    min_percentage: 0,
+    grade_points: config.scale_type === 'percentage' ? null : 0,
+    is_passing: false,
+  }
 }
 
 export interface SubjectGradeEvaluation {
@@ -428,9 +434,11 @@ export function evaluateSubjectGrade(
     } else if (manualPct !== null) {
       const band = resolveBandForPercentage(manualPct, config)
       percentage = manualPct
-      gradeLabel = band.label
-      gradePoints = manualPts ?? band.grade_points
       isPassing = band.is_passing && manualPct + EPS >= config.passing_percentage
+      gradeLabel = isPassing ? band.label : band.is_passing ? 'F' : band.label
+      gradePoints =
+        manualPts ??
+        (isPassing ? band.grade_points : config.scale_type === 'percentage' ? null : 0)
     } else if (manualPts !== null) {
       gradePoints = manualPts
       isPassing = manualPts > 0
@@ -438,9 +446,9 @@ export function evaluateSubjectGrade(
   } else if (assessmentSummary.weightedPercentage !== null) {
     percentage = assessmentSummary.weightedPercentage
     const band = resolveBandForPercentage(percentage, config)
-    gradeLabel = band.label
-    gradePoints = band.grade_points
     isPassing = band.is_passing && percentage + EPS >= config.passing_percentage
+    gradeLabel = isPassing ? band.label : band.is_passing ? 'F' : band.label
+    gradePoints = isPassing ? band.grade_points : config.scale_type === 'percentage' ? null : 0
   }
 
   const numericValueForGpa =

@@ -170,7 +170,7 @@ export default function CalendarPage() {
   }, [loadMonth, selectedDate, selectDay])
 
   const updateRecord = async (
-    target: { slotId: number | null; occurrenceId: number | null },
+    target: { slotId: number | null; occurrenceId: number | null; subjectId?: number },
     status: AttendanceStatus | null,
     oldStatus: AttendanceStatus | null
   ) => {
@@ -181,6 +181,7 @@ export default function CalendarPage() {
         type: 'updateStatus',
         slotId: target.slotId,
         occurrenceId: target.occurrenceId,
+        subjectId: target.subjectId ?? null,
         date: selectedDate,
         oldStatus,
         newStatus: status,
@@ -482,11 +483,11 @@ export default function CalendarPage() {
           )}
 
           {/* Legend */}
-          <div className="flex flex-wrap gap-4 mt-4 pt-3 border-t border-slate-100 dark:border-white/[0.06] text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex flex-wrap gap-x-4 gap-y-2 mt-4 pt-3 border-t border-slate-100 dark:border-white/[0.06] text-xs text-slate-500 dark:text-slate-400">
             {[
-              { color: 'bg-emerald-500', label: 'All present' },
-              { color: 'bg-amber-500', label: 'Partial' },
-              { color: 'bg-red-500', label: 'Mostly absent' },
+              { color: 'bg-emerald-500', label: 'All present (100%)' },
+              { color: 'bg-amber-500', label: 'Partial (50–99%)' },
+              { color: 'bg-red-500', label: 'Mostly absent (<50%)' },
               { color: 'bg-slate-300 dark:bg-slate-600', label: 'Cancelled only' },
             ].map(({ color, label }) => (
               <div key={label} className="flex items-center gap-1.5">
@@ -494,6 +495,18 @@ export default function CalendarPage() {
                 {label}
               </div>
             ))}
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">H</span>
+              Holiday
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-[#4f46e5] dark:bg-[#6366f1]" />
+              Today
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-violet-500 dark:bg-violet-400" />
+              Event / Task due
+            </div>
           </div>
         </div>
 
@@ -637,7 +650,11 @@ export default function CalendarPage() {
                                   onClick={() => {
                                     if (isOrphaned) return
                                     void updateRecord(
-                                      { slotId: rec.slot_id, occurrenceId },
+                                      {
+                                        slotId: rec.slot_id,
+                                        occurrenceId,
+                                        subjectId: rec.subject_id,
+                                      },
                                       isSelected ? null : status,
                                       hasRecord ? currentStatus : null
                                     )
