@@ -1654,9 +1654,9 @@ export default function SettingsPage() {
       <Section title="Data">
         <div className="px-4 py-2.5 bg-slate-50/70 dark:bg-[#0b0d12]/60 border-b border-slate-100 dark:border-white/[0.06] text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
           <strong>Export</strong> saves a full JSON snapshot of the active semester (attendance, grades,
-          events, tasks, and adjustments). <strong>Import</strong> creates a new semester from structure
-          only (subjects, timetable slots, holidays, chapters) — use <strong>Backups → Restore</strong>{' '}
-          to restore a complete database.
+          events, tasks, adjustments, and notes). <strong>Import</strong> creates a new semester from
+          structure &amp; notes (subjects, timetable slots, holidays, chapters, and notes) — use{' '}
+          <strong>Backups → Restore</strong> to restore a complete database.
         </div>
         <Row label="Export active semester data as JSON">
           <button type="button" onClick={() => void handleExport()} className="btn-secondary text-xs">
@@ -1952,6 +1952,11 @@ export default function SettingsPage() {
                     )}
                     <li>{purgeSemSummary.chapterCount} chapters</li>
                     <li>{purgeSemSummary.holidayCount ?? 0} holidays</li>
+                    {(purgeSemSummary.noteCount ?? 0) > 0 && (
+                      <li className="text-indigo-700 dark:text-indigo-300">
+                        {purgeSemSummary.noteCount} note{purgeSemSummary.noteCount !== 1 ? 's' : ''} (preserved as standalone)
+                      </li>
+                    )}
                   </ul>
                 )}
 

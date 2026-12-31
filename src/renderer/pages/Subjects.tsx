@@ -914,7 +914,7 @@ export default function SubjectsPage() {
       <ConfirmModal
         open={!!deleteTarget}
         title="Delete subject?"
-        message={`Delete "${deleteTarget?.name ?? ''}"? Subjects with attendance records or chapters will be archived so your history is preserved.`}
+        message={`Delete "${deleteTarget?.name ?? ''}"? Subjects with attendance records, chapters, or notes will be archived so your history is preserved.`}
         confirmLabel="Delete subject"
         variant="danger"
         loading={deleting}
@@ -966,6 +966,11 @@ export default function SubjectsPage() {
                       <li>{purgeSummary.assessmentCount} assessments</li>
                     )}
                     <li>{purgeSummary.chapterCount} chapters</li>
+                    {(purgeSummary.noteCount ?? 0) > 0 && (
+                      <li className="text-indigo-700 dark:text-indigo-300">
+                        {purgeSummary.noteCount} note{purgeSummary.noteCount !== 1 ? 's' : ''} (preserved as unassigned)
+                      </li>
+                    )}
                   </ul>
                 )}
 

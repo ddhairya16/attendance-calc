@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { whatIfMiss } from '../../shared/attendanceMath'
 import type { Chapter, SubjectStats } from '../../shared/types'
 import ChapterRatingControl, {
@@ -8,12 +8,14 @@ import ChapterRatingControl, {
 } from '../components/ChapterRatingControl'
 import CondonationPanel from '../components/CondonationPanel'
 import ConfirmModal from '../components/ConfirmModal'
+import SubjectNotesTab from '../components/SubjectNotesTab'
 import { toast } from '../components/Toast'
 import {
   IconAlertTriangle,
   IconArrowLeft,
   IconBookMarked,
   IconCheck,
+  IconFileText,
   IconPencil,
   IconPlus,
   IconRefresh,
@@ -64,10 +66,22 @@ function WhatIfRow({
 export default function SubjectDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const subjectId = Number(id)
+
+  const activeTab = searchParams.get('tab') === 'notes' ? 'notes' : 'overview'
+  const chapterIdParamRaw = searchParams.get('chapterId')
+  const selectedChapterParam =
+    chapterIdParamRaw && Number.isInteger(Number(chapterIdParamRaw)) && Number(chapterIdParamRaw) > 0
+      ? Number(chapterIdParamRaw)
+      : null
 
   const [stats, setStats] = useState<SubjectStats | null>(null)
   const [chapters, setChapters] = useState<Chapter[]>([])
+  const [noteCounts, setNoteCounts] = useState<{ total: number; byChapter: Record<number, number> }>({
+    total: 0,
+    byChapter: {},
+  })
   const [requirement, setRequirement] = useState(75)
   const [customMiss, setCustomMiss] = useState(1)
   const [loading, setLoading] = useState(true)
@@ -137,12 +151,17 @@ export default function SubjectDetail() {
 
       if (!found) {
         setChapters([])
+        setNoteCounts({ total: 0, byChapter: {} })
         return
       }
 
-      const subjectChapters = await window.api.chapters.getBySubject(subjectId)
+      const [subjectChapters, subjectNoteCounts] = await Promise.all([
+        window.api.chapters.getBySubject(subjectId),
+        window.api.notes.getSubjectCounts(subjectId),
+      ])
       if (!mountedRef.current || reqId !== reqIdRef.current) return
       setChapters(subjectChapters)
+      setNoteCounts(subjectNoteCounts)
       setLoadError(null)
     } catch (err) {
       if (mountedRef.current && reqId === reqIdRef.current) {
@@ -170,11 +189,16 @@ export default function SubjectDetail() {
       }
       void load()
     }
+    const onNotesChanged = () => {
+      void load()
+    }
     window.addEventListener('attendance-changed', onAttendanceChanged)
     window.addEventListener('chapters-changed', onChaptersChanged)
+    window.addEventListener('notes-changed', onNotesChanged)
     return () => {
       window.removeEventListener('attendance-changed', onAttendanceChanged)
       window.removeEventListener('chapters-changed', onChaptersChanged)
+      window.removeEventListener('notes-changed', onNotesChanged)
     }
   }, [load])
 
@@ -505,6 +529,49 @@ export default function SubjectDetail() {
         </div>
       )}
 
+      {/* Workspace Tabs */}
+      <div className="border-b border-slate-200/80 dark:border-white/[0.08] flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => setSearchParams({})}
+          className={`px-3.5 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
+            activeTab === 'overview'
+              ? 'border-[#4f46e5] dark:border-[#6366f1] text-[#4f46e5] dark:text-indigo-300'
+              : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+          }`}
+        >
+          Overview &amp; Chapters
+        </button>
+        <button
+          type="button"
+          onClick={() => setSearchParams({ tab: 'notes' })}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
+            activeTab === 'notes'
+              ? 'border-[#4f46e5] dark:border-[#6366f1] text-[#4f46e5] dark:text-indigo-300'
+              : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+          }`}
+        >
+          <IconFileText size={14} />
+          <span>Notes</span>
+          {noteCounts.total > 0 && (
+            <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-indigo-50 text-[#4f46e5] dark:bg-indigo-500/15 dark:text-indigo-300 tabular-nums">
+              {noteCounts.total}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {activeTab === 'notes' ? (
+        <SubjectNotesTab
+          subjectId={subject.id}
+          subjectName={subject.name}
+          chapters={chapters}
+          initialChapterId={selectedChapterParam}
+          onChanged={() => void load()}
+        />
+      ) : (
+        <>
+
       {/* Chapters & Comfort Rating */}
       <section className="card p-0 overflow-hidden" aria-labelledby="chapters-section-title">
         <div className="px-5 py-4 border-b border-slate-100 dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
@@ -665,11 +732,42 @@ export default function SubjectDetail() {
                             Not started
                           </span>
                         )}
+                        {(noteCounts.byChapter[ch.id] ?? 0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setSearchParams({ tab: 'notes', chapterId: String(ch.id) })}
+                            title="View notes for this chapter"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-indigo-50 text-[#4f46e5] border border-indigo-200/70 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/25 dark:hover:bg-indigo-500/25 transition-colors tabular-nums"
+                          >
+                            <IconFileText size={11} />
+                            <span>
+                              {noteCounts.byChapter[ch.id]} note
+                              {noteCounts.byChapter[ch.id] !== 1 ? 's' : ''}
+                            </span>
+                          </button>
+                        )}
                       </div>
                     )}
 
                     {!isEditing && (
                       <div className="flex items-center gap-1 flex-shrink-0">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            navigate(`/notes/new?subjectId=${subject.id}&chapterId=${ch.id}`, {
+                              state: {
+                                backTo: `/subjects/${subject.id}?tab=notes`,
+                                backLabel: subject.name,
+                              },
+                            })
+                          }
+                          title="New note for this chapter"
+                          aria-label={`New note for ${ch.name}`}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-[#4f46e5] dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 transition-colors"
+                        >
+                          <IconPlus size={13} />
+                        </button>
                         <button
                           type="button"
                           disabled={isBusy}
@@ -920,11 +1018,17 @@ export default function SubjectDetail() {
 
       {/* Duty & Medical Condonation Adjustments */}
       <CondonationPanel subjectId={subject.id} subjectName={subject.name} />
+        </>
+      )}
 
       <ConfirmModal
         open={!!deleteTarget}
         title="Delete chapter?"
-        message={`Delete "${deleteTarget?.name ?? ''}" from ${subject.name}?`}
+        message={
+          deleteTarget && (noteCounts.byChapter[deleteTarget.id] ?? 0) > 0
+            ? `Delete "${deleteTarget.name}" from ${subject.name}? Its ${noteCounts.byChapter[deleteTarget.id]} linked note(s) will be preserved as general notes under ${subject.name}.`
+            : `Delete "${deleteTarget?.name ?? ''}" from ${subject.name}?`
+        }
         confirmLabel="Delete chapter"
         variant="danger"
         loading={deletingChapter}

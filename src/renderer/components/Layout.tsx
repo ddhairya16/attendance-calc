@@ -2,12 +2,14 @@ import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { Outlet, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import type { Semester } from '../../shared/types'
 import { clearUndoHistory } from '../utils/undoRedo'
+import { useNavigationGuard } from '../contexts/NavigationGuardContext'
 import NewSemesterModal from './NewSemesterModal'
 import { toast } from './Toast'
 import {
   IconDashboard,
   IconCalendarCheck,
   IconBookOpen,
+  IconFileText,
   IconCalendar,
   IconListTodo,
   IconSettings,
@@ -26,6 +28,7 @@ interface LayoutProps {
 const navItems = [
   { to: '/', label: 'Dashboard', Icon: IconDashboard, exact: true },
   { to: '/academics', label: 'Academics', Icon: IconBookOpen },
+  { to: '/notes', label: 'Notes', Icon: IconFileText },
   { to: '/calendar', label: 'Calendar', Icon: IconCalendar },
   { to: '/tasks', label: 'Tasks & Revision', Icon: IconListTodo },
   { to: '/settings', label: 'Settings', Icon: IconSettings },
@@ -34,6 +37,7 @@ const navItems = [
 export default function Layout({ theme, onThemeChange }: LayoutProps) {
   const location = useLocation()
   const navigate = useNavigate()
+  const { confirmNavigation } = useNavigationGuard()
   const [activeSemester, setActiveSemester] = useState<Semester | null>(null)
   const [semesters, setSemesters] = useState<Semester[]>([])
   const [dropdownOpen, setDropdownOpen] = useState(false)
@@ -97,30 +101,33 @@ export default function Layout({ theme, onThemeChange }: LayoutProps) {
     }
   }, [dropdownOpen])
 
-  const handleSelectSemester = async (sem: Semester) => {
+  const handleSelectSemester = (sem: Semester) => {
     if (switchingId !== null) return
     if (activeSemester && sem.id === activeSemester.id) {
       setDropdownOpen(false)
       return
     }
-    setSwitchingId(sem.id)
-    try {
-      await window.api.semester.setActive(sem.id)
-      clearUndoHistory()
-      await window.api.attendance.sync().catch(() => {})
-      if (!mountedRef.current) return
-      setDropdownOpen(false)
-      toast(`Switched to "${sem.name}"`, 'success')
-      await loadSemesters()
-      window.dispatchEvent(new CustomEvent('attendance-changed'))
-      window.dispatchEvent(new CustomEvent('chapters-changed'))
-    } catch {
-      toast('Failed to switch semester', 'error')
-    } finally {
-      if (mountedRef.current) {
-        setSwitchingId(null)
+    confirmNavigation(async () => {
+      setSwitchingId(sem.id)
+      try {
+        await window.api.semester.setActive(sem.id)
+        clearUndoHistory()
+        await window.api.attendance.sync().catch(() => {})
+        if (!mountedRef.current) return
+        setDropdownOpen(false)
+        toast(`Switched to "${sem.name}"`, 'success')
+        await loadSemesters()
+        window.dispatchEvent(new CustomEvent('attendance-changed'))
+        window.dispatchEvent(new CustomEvent('chapters-changed'))
+        window.dispatchEvent(new CustomEvent('notes-changed'))
+      } catch {
+        toast('Failed to switch semester', 'error')
+      } finally {
+        if (mountedRef.current) {
+          setSwitchingId(null)
+        }
       }
-    }
+    })
   }
 
   const activeSemesters = semesters.filter((s) => s.is_archived !== 1)
@@ -251,7 +258,7 @@ export default function Layout({ theme, onThemeChange }: LayoutProps) {
                       type="button"
                       onClick={() => {
                         setDropdownOpen(false)
-                        navigate('/settings')
+                        confirmNavigation(() => navigate('/settings'))
                       }}
                       className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1a1f2e] hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
                     >
@@ -271,8 +278,16 @@ export default function Layout({ theme, onThemeChange }: LayoutProps) {
               key={to}
               to={to}
               end={exact}
+              onClick={(e) => {
+                if (location.pathname === to) return
+                e.preventDefault()
+                confirmNavigation(() => navigate(to))
+              }}
               className={({ isActive }) => {
-                const active = isActive || (to === '/academics' && isAcademicsRoute)
+                const active =
+                  isActive ||
+                  (to === '/academics' && isAcademicsRoute) ||
+                  (to === '/notes' && location.pathname.startsWith('/notes'))
                 return (
                   `flex items-center gap-2.5 px-3 py-2 text-sm rounded-lg transition-colors duration-150 ` +
                   (active

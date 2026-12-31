@@ -2,11 +2,14 @@ import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { HashRouter, Routes, Route, Navigate } from 'react-router-dom'
 import Layout from './components/Layout'
 import ErrorBoundary from './components/ErrorBoundary'
+import { NavigationGuardProvider } from './contexts/NavigationGuardContext'
 import { ToastContainer, toast } from './components/Toast'
 import { IconAlertTriangle, IconRefresh } from './components/Icons'
 import Dashboard from './pages/Dashboard'
 import AcademicsPage from './pages/Academics'
 import SubjectDetail from './pages/SubjectDetail'
+import NotesPage from './pages/Notes'
+import NoteEditorPage from './pages/NoteEditor'
 import CalendarPage from './pages/Calendar'
 import TasksRevisionPage from './pages/TasksRevision'
 import SettingsPage from './pages/Settings'
@@ -159,25 +162,30 @@ export default function App() {
         />
       ) : (
         <HashRouter>
-          <Routes>
-            <Route path="/" element={<Layout theme={theme} onThemeChange={handleThemeChange} />}>
-              <Route index element={<Dashboard />} />
-              <Route path="today" element={<Navigate to="/" replace />} />
-              <Route path="academics" element={<AcademicsPage />} />
-              <Route path="academics/timetable" element={<AcademicsPage />} />
-              <Route path="academics/grades" element={<AcademicsPage />} />
-              <Route path="academics/adjustments" element={<AcademicsPage />} />
-              <Route path="subjects" element={<AcademicsPage />} />
-              <Route path="subjects/:id" element={<SubjectDetail />} />
-              <Route path="timetable" element={<AcademicsPage />} />
-              <Route path="bunk" element={<Navigate to="/" replace />} />
-              <Route path="calendar" element={<CalendarPage />} />
-              <Route path="tasks" element={<TasksRevisionPage />} />
-              <Route path="history" element={<Navigate to="/calendar?view=agenda" replace />} />
-              <Route path="settings" element={<SettingsPage />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Route>
-          </Routes>
+          <NavigationGuardProvider>
+            <Routes>
+              <Route path="/" element={<Layout theme={theme} onThemeChange={handleThemeChange} />}>
+                <Route index element={<Dashboard />} />
+                <Route path="today" element={<Navigate to="/" replace />} />
+                <Route path="academics" element={<AcademicsPage />} />
+                <Route path="academics/timetable" element={<AcademicsPage />} />
+                <Route path="academics/grades" element={<AcademicsPage />} />
+                <Route path="academics/adjustments" element={<AcademicsPage />} />
+                <Route path="subjects" element={<AcademicsPage />} />
+                <Route path="subjects/:id" element={<SubjectDetail />} />
+                <Route path="notes" element={<NotesPage />} />
+                <Route path="notes/new" element={<NoteEditorPage />} />
+                <Route path="notes/:noteId" element={<NoteEditorPage />} />
+                <Route path="timetable" element={<AcademicsPage />} />
+                <Route path="bunk" element={<Navigate to="/" replace />} />
+                <Route path="calendar" element={<CalendarPage />} />
+                <Route path="tasks" element={<TasksRevisionPage />} />
+                <Route path="history" element={<Navigate to="/calendar?view=agenda" replace />} />
+                <Route path="settings" element={<SettingsPage />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Route>
+            </Routes>
+          </NavigationGuardProvider>
         </HashRouter>
       )}
       <ToastContainer />
